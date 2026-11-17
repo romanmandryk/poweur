@@ -32,6 +32,12 @@ the substrate (IDs + files + messages + conventions) is shared.
 
 Define what makes an identity an "agent" operationally (not a new identity type — a profile).
 
+> **Changed by [EPIC-031](EPIC-031-identity-aliases-agents.md) (draft, 2026-11-16):** an agent
+> that belongs to one owner is an **alias** of the owner's ID (`alice-claw.poweur.net`) — keys
+> derived from the owner's seed, a session the owner approved, its own inbox and folder. The
+> `operated_by` model below stays for stand-alone services that are their own root identity.
+> E31-T10 rewrites this task once the alias spec (E31-T1) is settled.
+
 - [ ] Spec `apps/docs/docs/agents/overview.md`: agent = Poweur ID + `capabilities.json` flag +
       owner link (`operated_by: alice.poweur.net`, signed by both — accountability chain for
       abuse handling and trust UX "this bot is run by alice")

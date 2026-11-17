@@ -56,6 +56,7 @@ This folder tracks Poweur's evolution from its original DNS-identity messaging M
 | [EPIC-028](EPIC-028-one-tap-approvals.md) | One-tap approvals: one link, no codes where they buy nothing (sign-in, OAuth bridge, add device); web app moves `/app/` → `/id/` | Auth / UX | implemented (device checks and production app-link config open) | E08, E09, E11, E19, E22 |
 | [EPIC-029](EPIC-029-relay-outage-resilience.md) | Relay & DNS outage resilience: last-known-good identity cache, offline web app, signed relay sets and backup mailboxes | Identity / Messaging / Infra | in progress (T1–T4 done), P1 | E01, E02, E07, E09, E11, E17, E28 |
 | [EPIC-030](EPIC-030-offgrid-p2p-resilience.md) | Off-grid & peer-to-peer resilience: name attestations, relay takeover, DHT/Nostr discovery, P2P transport, LAN islands | Identity / Messaging / Protocol | **draft** (needs spikes before tasks) | E29, E11, E20, E24, E25 |
+| [EPIC-031](EPIC-031-identity-aliases-agents.md) | Identity aliases: everything after a dash is an alias of the root ID (`alice-claw.poweur.net`); seed-derived keys, root-approved sessions, own inbox and folder, contacts inherited from the root, sign-in and `alice+claw@` email; agents run as aliases | Identity / Agents | proposed (decisions closed; spec open), P1 | E18, E11, E28, E20, E07, E17, E08, E22, E23, E24 |
 
 ## Integration epics (`integrations/`)
 
@@ -174,6 +175,11 @@ EPIC-020 + EPIC-017 ──► EPIC-025 (real-time collaboration; group folders v
                    ├─ separates durable updates from ephemeral presence/cursors
                    ├─ proves the protocol with a collaborative Markdown editor
                    └─ T7 exposes the session transport as a general rooms API; T8 meters TURN
+
+EPIC-018 + EPIC-011 + EPIC-028 + EPIC-020 ──► EPIC-031 (identity aliases)
+                   ├─ a dash in a hosted name means "alias of the name before it"; root names lose the dash
+                   ├─ alias keys derived from the root seed; runners hold a root-approved session
+                   └─ replaces E10-T1's own-agent model and the OpenClaw plugin's separate identity
 ```
 
 ## Product & adoption sequence
