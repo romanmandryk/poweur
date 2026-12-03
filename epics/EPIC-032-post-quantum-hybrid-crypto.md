@@ -1,0 +1,340 @@
+# EPIC-032 — Post-quantum hybrid cryptography: hybrid sealing first, hybrid identity signatures next
+
+- **Status:** proposed 2026-12-03
+- **Priority:** P0 for tier 1 (sealing: harvest-now-decrypt-later exposure is live today), P1 for
+  tier 2 (signatures), P2 for tier 3 (edges)
+- **Depends on:** EPIC-001 (identity document, resolution), EPIC-011 (seed, devices, rotation),
+  EPIC-020 (drive encryption, key records), EPIC-024 (group keys), EPIC-023 (email bridge seals),
+  EPIC-029 (identity store; the `RelaySet` pattern for statements outside canonical bytes)
+- **Touches:** `packages/identity`, `packages/identity/drive`, `packages/client-ts`, `apps/api`
+  (relay), `apps/cli`, `apps/web`, `apps/email/bridge`, `apps/oauth/bridge`, `apps/integration`,
+  `apps/docs`, `conventions` (PCP-0002, new PCP for the hybrid seal)
+
+## Progress
+
+| Task | Status | Notes |
+|------|--------|-------|
+| **Tier 1 — hybrid sealing (confidentiality)** | | |
+| E32-T1 Spec: hybrid seal, KEM key statement, downgrade rules, threat model | open | gate for T2–T9; new PCP |
+| E32-T2 Hybrid KEM primitive + seal v2 (Go + TS), shared vectors | open | X-Wing; `xwing-chacha20-poly1305` |
+| E32-T3 Seed-derived KEM key; `kem` statement in `id.json`; DNS commitment | open | outside `CanonicalBytes` |
+| E32-T4 Relay and email bridge accept both seal algorithms | open | allowlists in `server.go`, `bridge/relay.go` |
+| E32-T5 Senders seal hybrid when the recipient advertises it (CLI, SDK, web) | open | with downgrade protection |
+| E32-T6 Drive: hybrid node-key seals; re-wrap job; purge old wraps | open | at-rest data on relay / S3 |
+| E32-T7 Group keys: hybrid epoch keys | open | next epoch rotation migrates |
+| E32-T8 Email bridge: hybrid blob and upload seals | open | |
+| E32-T9 Retention review: what classical ciphertext we keep, and for how long | open | limits the harvest window |
+| **Tier 2 — hybrid signatures (authenticity)** | | |
+| E32-T10 Spike: signature scheme and sizes (ML-DSA-65 vs SLH-DSA, where each goes) | open | decision record before T11 |
+| E32-T11 Identity document v2: hybrid-signed canonical form | open | v1 kept for old verifiers during transition |
+| E32-T12 Hybrid signatures on envelopes, session proofs and sign-in | open | per T10's decision |
+| E32-T13 Contacts: pin the PQ keys; refuse downgrade for PQ-capable contacts | open | PCP-0004 |
+| **Tier 3 — edges** | | |
+| E32-T14 Web Push: keep message content out of push payloads | open | P-256 is fixed by RFC 8291 |
+| E32-T15 OAuth bridge: RSA-3072 now; add a PQ or P-384 signing alg when clients support it | open | |
+| E32-T16 TLS: assert hybrid key exchange on our endpoints | open | Go and Caddy already default to `X25519MLKEM768` |
+| E32-T17 Integration journeys and docs | open | throughout |
+
+**Order:** T1 → T2 → T3 → T4 → T5 → T6–T8 (parallel) → T9. T10 can start alongside T1;
+T11–T13 follow T10. T14–T16 are independent and small. T17 grows with each task.
+
+## Goal
+
+Make sure nothing Poweur stores or relays today can be decrypted later by an attacker with a
+quantum computer or a new classical attack on elliptic curves. After that, make identity
+signatures survive the same attacks. Concretely:
+
+1. **Every new message, drive key, group key and email blob is sealed with a hybrid KEM**
+   (X25519 + ML-KEM-768). Decrypting it requires breaking *both* halves.
+2. **Data already at rest is re-wrapped** so that a copy of the relay or bucket taken later does
+   not expose it, and the old classical wraps are deleted.
+3. **Identity documents and, where it is affordable, messages carry hybrid signatures**, so a
+   future Ed25519 break does not let anyone impersonate an ID.
+4. **Nothing changes for users.** Same seed, same backup, same names. Old clients keep working
+   during the transition. New clients will not quietly fall back to classical crypto for contacts
+   they know support the hybrid schemes.
+
+## Background (2026-12-03)
+
+### Why now
+
+- On 2026-12-02 the NSA, together with the White House cyber office and CISA, told National
+  Security Systems to move to post-quantum cryptography *immediately*, after frontier AI labs
+  privately disclosed "discoveries that impact the security of some cryptography currently in
+  use". Reports say the guidance flags every elliptic curve except P-384 and P-521, and EdDSA.
+  Amazon, Apple, Cloudflare, Google, Microsoft, OpenAI, Oracle and Anthropic publicly backed it.
+- Cloudflare's CEO told operators to treat RSA and ECC as potentially compromised.
+- On 2026-12-01 Anthropic published a *theoretical* attack on structured lattices, the maths
+  under ML-KEM and ML-DSA. It is far from practical, but it is the reason this epic uses
+  **hybrid** schemes throughout and never ML-KEM or ML-DSA alone.
+- No public break of RSA, P-256 or Curve25519 has been shown. This epic assumes one may come
+  without warning, and that ciphertext captured today is the part we can't fix afterwards.
+
+### What we use today
+
+| Purpose | Primitive | Where | Exposure |
+|---|---|---|---|
+| Message payloads | X25519 ephemeral-static + HKDF-SHA256 + ChaCha20-Poly1305 (`x25519-chacha20-poly1305`) | `packages/identity/seal.go` (`MessageSealDomain`), `client-ts/src/crypto`, `apps/cli/internal/crypto` | **High.** The relay stores ciphertext and the recipient key is long-lived, so there is no forward secrecy for the recipient. One break of X25519 opens every stored and captured message |
+| Drive node keys, names, records | same seal (`DriveSealDomain`, `DriveNameDomain`, `DriveRecordDomain`) | `packages/identity/drive/*`, `client-ts/src/drive` | **High.** The whole drive sits on the relay or S3 (Hetzner `poweur1`) |
+| Group epoch keys | same seal (`GroupKeyDomain`) | `packages/identity/groupkeys.go` | **High** |
+| Email blobs and uploads | same seal (`EmailBlobSealDomain`, `EmailUploadSealDomain`) | `packages/identity/email.go`, `apps/email/bridge` | **High** |
+| Identity, envelope, session and sign-in signatures | Ed25519 | `packages/identity/doc.go`, `envelope.go`, web vault (`crypto.subtle` Ed25519, non-extractable) | **Medium-high.** A break can't touch the past, but it lets anyone impersonate any ID afterwards. Ed25519 is the root of trust |
+| Key derivation | HKDF-SHA256 from one 32-byte seed (`poweur/v1/sign`, `/enc`, `/vault`) | `packages/identity/seed.go` | Fine (symmetric) |
+| Keyfile at rest | scrypt + AES-256-GCM | `apps/cli/internal/identity/keyfile.go` | Fine |
+| Web Push payloads | P-256 ECDH + aes128gcm (RFC 8291) | `apps/api/internal/webpush` | Medium. The algorithm is set by browsers |
+| WebAuthn | ES256 / RS256 | `apps/api/internal/relay/webauthn.go` | Low. The authenticator decides |
+| OAuth bridge tokens | RS256, RSA-2048, rotating | `apps/oauth/bridge/keys.go` | Low. Tokens are short-lived |
+| Transport | TLS 1.2+ (Go 1.25/1.26 negotiates `X25519MLKEM768` on TLS 1.3 by default); Caddy / Cloudflare in front | `resolve.go`, bridges | OK |
+
+### What is already in our favour
+
+- **Seal algorithms are versioned and named.** `EnvelopeEncryption.Alg` carries
+  `x25519-chacha20-poly1305` (`identity.SealAlgorithm`, TS `ENCRYPTION_ALG`), and seals are
+  domain-separated (`poweur/msg/v1`, `poweur/drive/seal/v1`, …). A second algorithm can sit
+  alongside the first.
+- **Every key comes from one seed** (`DeriveSeedKey`, HKDF with a per-purpose info string that is
+  "versioned so a future scheme can coexist"). A PQ key derived as `poweur/v2/kem` needs no new
+  backup, no new enrollment and no new recovery path. Existing seed backups already cover it.
+- **`id.json` can carry self-signed statements outside its canonical bytes.** Both verifiers
+  ignore unknown top-level fields, and EPIC-029 E29-T8 uses the same route for `RelaySet`. A new
+  field *inside* `CanonicalBytes` would fail every old verifier, so tier 1 must not put one there.
+- **Libraries exist.** Go has `crypto/mlkem` (ML-KEM-768) in the standard library since 1.24, and
+  `crypto/sha3`. TS has `@noble/post-quantum` from the same author as the `@noble/curves`,
+  `@noble/hashes` and `@noble/ciphers` we already ship.
+
+### What makes it harder
+
+- **Sizes.** An X-Wing public key is 1216 bytes and its ciphertext 1120 bytes, against 32 + 32
+  today: about 1.5 KB more base64 per sealed object. ML-DSA-65 signatures are 3309 bytes and
+  SLH-DSA-SHA2-128s signatures 7856 bytes, against 64.
+- **DNS TXT fallback.** `_poweur-enc.<id>` holds `poweur-enckey=` today. A 1.6 KB base64 key
+  needs several TXT strings and pushes responses past safe UDP sizes, so DNS gets a commitment
+  (hash), not the key.
+- **The web vault's Ed25519 key is a non-extractable WebCrypto key.** Browsers have no ML-DSA or
+  ML-KEM in WebCrypto yet, so the PQ private keys would live in JS memory. That is a step down
+  from today for the signing key, and T10 must weigh it.
+- **Ciphertext captured before T5 ships can't be saved.** We can only shorten how long we keep
+  classical ciphertext (T9), and re-wrap what is at rest (T6).
+
+## Design direction
+
+- **Hybrid KEM = X-Wing** (`draft-connolly-cfrg-xwing-kem`: ML-KEM-768 + X25519, SHA3-256
+  combiner). It is a fixed construction with published test vectors, rather than a home-made
+  combiner, and it is secure while either half holds. Its private key is a 32-byte seed, which
+  fits our HKDF derivation exactly.
+- **Seal v2 = `xwing-chacha20-poly1305`.** It works like v1, with the X-Wing shared secret in
+  place of the X25519 one: HKDF-SHA256 over shared secret ‖ KEM ciphertext ‖ recipient public
+  key, salted with the same domain strings. The payload carries `kem_ciphertext` in place of
+  `ephemeral_public_key`. The domains get `/v2` variants so a v1 seal can never be opened as v2.
+- **The KEM key reaches senders in a self-signed `kem` statement in `id.json`**, outside the
+  canonical bytes, signed by the identity's Ed25519 key over a domain-separated encoding. Binding
+  a PQ key with a classical signature is acceptable for confidentiality. Forging it needs an
+  *active* attack while the message is being sent, which harvest-now-decrypt-later doesn't give
+  anyone. Tier 2 moves the statement under the hybrid-signed document v2.
+- **Downgrade protection.** Once a client has seen a contact's `kem` statement, it pins "PQ
+  capable" next to `pinned_key`. A later document without the statement gets a warning, and
+  under `require_pq` the client refuses. Senders never choose v1 for a recipient who advertises
+  v2.
+- **Signatures (tier 2), pending the T10 spike.** The working assumption is Ed25519 + ML-DSA-65
+  hybrid for envelopes and session proofs. For identity documents, which are signed rarely and
+  verified often, consider Ed25519 + SLH-DSA (hash-based, no lattice assumption), given the
+  lattice news. Both halves must verify.
+- **No new secrets.** Every new key comes from the existing seed (`poweur/v2/kem`,
+  `poweur/v2/sig-mldsa`, …).
+
+## Tasks
+
+### E32-T1 — Spec: hybrid seal, KEM key statement, downgrade rules, threat model
+
+Write a new PCP (next free number in `conventions/registry.json`) and extend PCP-0002.
+
+- [ ] Threat model: harvest-now-decrypt-later, a later break of Ed25519 / X25519 (quantum or
+      classical), a later break of ML-KEM / ML-DSA (the lattice paper), active downgrade by a
+      relay or network attacker
+- [ ] Seal v2 wire format: algorithm id, fields, base64url encoding, HKDF inputs, `/v2` domains
+- [ ] The `kem` statement: fields (`alg`, `public_key`, `created_at`, `signature`), signing
+      domain, where it sits in `id.json`, and how it rotates with `previous_keys`
+- [ ] The DNS commitment record (`_poweur-enc.<id>` gains `poweur-kemhash=<sha256>`) and the rule
+      when web and DNS disagree (fail closed, as PCP-0002 already does for keys)
+- [ ] Downgrade rules for senders, receivers and contact pins; `require_pq` policy flag
+- [ ] Sizes and limits: envelope size caps on the relay and email bridge
+
+**Acceptance:** the PCP is merged with status *draft*, and T2–T9 can be built from it without
+open questions.
+
+### E32-T2 — Hybrid KEM primitive + seal v2 (Go + TS), shared vectors
+
+- [ ] Go: X-Wing on `crypto/mlkem` + `curve25519` + `crypto/sha3` in `packages/identity`
+      (`xwing.go`), or adopt a vetted implementation if T1 finds one that fits
+- [ ] TS: X-Wing on `@noble/post-quantum` (`ml_kem768`) + `@noble/curves` x25519, in
+      `client-ts/src/crypto`
+- [ ] Both pass the X-Wing draft's published test vectors
+- [ ] `SealV2` / `OpenV2` in Go and TS, with the v2 domains
+- [ ] Shared conformance vectors for seal v2 (same pattern as `resolve-store.json`): Go seals →
+      TS opens and TS seals → Go opens, plus tampered-ciphertext and wrong-domain failures
+- [ ] Benchmarks: seal and open time on desktop and on a mid-range phone (Capacitor shell)
+
+**Acceptance:** vectors pass in both languages. No call site uses v2 yet.
+
+### E32-T3 — Seed-derived KEM key; `kem` statement in `id.json`; DNS commitment
+
+- [ ] `DeriveKEMKey(seed)` with info `poweur/v2/kem` (Go + TS)
+- [ ] Build, sign and verify the `kem` statement; `ParseDocument` / `parseDocument` expose it,
+      and old verifiers still accept the document unchanged
+- [ ] Relay: registration and document updates keep the statement; `wellknown.go` serves it
+- [ ] CLI, SDK and web publish the statement for existing IDs on next unlock (no user action)
+- [ ] Resolver: reads `poweur-kemhash=` and fails closed on mismatch
+- [ ] EPIC-029 identity store keeps the statement in last-known-good documents
+
+**Acceptance:** an existing ID gains a verified `kem` statement after one unlock, and an old CLI
+build still resolves and messages it.
+
+### E32-T4 — Relay and email bridge accept both seal algorithms
+
+- [ ] Relay envelope validation accepts `xwing-chacha20-poly1305` (`apps/api/internal/relay`)
+- [ ] Email bridge stops rejecting anything other than `identity.SealAlgorithm`
+      (`apps/email/bridge/relay.go`)
+- [ ] Envelope size limits per T1
+- [ ] Integration test (`apps/integration`): a v2-sealed message crosses two real local relays
+- [ ] Bump relay and email bridge patch versions
+
+**Acceptance:** relays and the bridge route v2 envelopes. v1 still works.
+
+### E32-T5 — Senders seal hybrid when the recipient advertises it (CLI, SDK, web)
+
+- [ ] CLI, SDK and web pick v2 when the recipient's document has a verified `kem` statement
+- [ ] Receivers open both v1 and v2
+- [ ] Contacts gain a `pq` pin (PCP-0004); downgrade warning; `require_pq` policy
+- [ ] UI: a quiet "post-quantum protected" mark on conversations, plus a warning when a contact
+      downgrades
+- [ ] Integration and Playwright journeys: v2 both ways, v1↔v2 mixed, downgrade refused
+- [ ] Bump CLI, SDK and web patch versions
+
+**Acceptance:** two current clients exchange only v2 messages. An old client and a new one still
+talk (v1). A stripped `kem` statement triggers the warning.
+
+### E32-T6 — Drive: hybrid node-key seals; re-wrap job; purge old wraps
+
+- [ ] New node keys and share offers sealed with v2 (`DriveSealDomain`/v2); audit
+      `DriveNameDomain` and `DriveRecordDomain` and move whichever use the identity KEM key
+- [ ] Client-side re-wrap job: walk key records, re-seal to v2, commit. Content is not
+      re-encrypted; only the keys that wrap it change
+- [ ] **Purge:** the storage v2 append log, version history and bucket backups must drop the old
+      v1 wraps, or the re-wrap protects nothing. Document what the relay deletes and when
+- [ ] Progress and resume for large drives; runs in CLI and web
+- [ ] Integration test: drive written under v1, re-wrapped, then verified that no v1 wrap of any
+      node key is left in storage
+
+**Acceptance:** after the job, a full copy of the bucket contains no node key sealed only with
+v1.
+
+### E32-T7 — Group keys: hybrid epoch keys
+
+- [ ] Epoch keypairs become X-Wing keypairs; `group-key.json` publishes the hybrid public key
+- [ ] Member and admin shares sealed with v2; earlier epochs re-sealed under the new epoch
+- [ ] Existing groups migrate on their next membership change, or on an explicit rotation
+- [ ] CLI `group_keys.go` and SDK `groupkeys.ts`
+
+**Acceptance:** a group rotated after this change has no epoch key reachable through a v1 seal.
+
+### E32-T8 — Email bridge: hybrid blob and upload seals
+
+- [ ] `EmailBlobSealDomain` and `EmailUploadSealDomain` seals use v2 when the user advertises it
+- [ ] The bridge's own identity publishes a `kem` statement
+- [ ] Bump the email bridge `bridge.Version`
+
+**Acceptance:** inbound mail for a PQ-capable user is stored only under v2 seals.
+
+### E32-T9 — Retention review: what classical ciphertext we keep, and for how long
+
+- [ ] Inventory where v1 ciphertext lives: relay inboxes, outboxes, drive logs, the email bridge
+      store, bucket backups, Grafana and log pipelines (check that no payloads are logged)
+- [ ] Set expiry for delivered messages and old backups. Document it in `deploy/README.md`
+- [ ] Once most clients advertise v2: plan a date to stop sending v1 (config flag on relays)
+
+**Acceptance:** a written inventory with an expiry for each place, and the flag exists.
+
+### E32-T10 — Spike: signature scheme and sizes
+
+- [ ] Compare Ed25519 + ML-DSA-65 and Ed25519 + SLH-DSA-SHA2-128s for each signed object:
+      identity documents, envelopes, session proofs, sign-in assertions, share grants
+- [ ] Measure signing and verification time on phone and desktop, and the effect on envelope and
+      document size
+- [ ] Decide how the web vault holds PQ signing keys, since WebCrypto has no ML-DSA: JS memory,
+      wrapped at rest, unwrapped per session, and what that costs against today's
+      non-extractable Ed25519 key
+- [ ] Write a decision record into this epic
+
+**Acceptance:** a decision for every signed object, with numbers.
+
+### E32-T11 — Identity document v2: hybrid-signed canonical form
+
+- [ ] `version: 2` canonical form includes the PQ signing key, the KEM key and both signatures
+- [ ] Publish v1 and v2 side by side during the transition (v1 for old verifiers, v2 for new
+      ones). Specify how resolvers prefer v2 and treat a v1-only document from a v2-capable ID as
+      a downgrade
+- [ ] Rotation (`previous_keys`) covers PQ keys
+- [ ] PCP-0002 update; shared vectors
+
+**Acceptance:** new verifiers require both signatures on v2 documents, and old verifiers are
+unaffected.
+
+### E32-T12 — Hybrid signatures on envelopes, session proofs and sign-in
+
+- [ ] Per T10: add the PQ signature to the canonical signing string's container (envelope field),
+      session proofs and EPIC-008 / EPIC-022 sign-in assertions
+- [ ] Relay verifies both when present; per-contact pins decide when "both" is required
+- [ ] Bump relay, CLI, SDK, web and OAuth bridge patch versions
+
+**Acceptance:** an envelope from a PQ-capable sender with only the Ed25519 signature is rejected
+by recipients that pinned it as PQ capable.
+
+### E32-T13 — Contacts: pin the PQ keys; refuse downgrade
+
+- [ ] PCP-0004: `pinned_kem_key`, `pinned_pq_sig_key`, `pq` flag
+- [ ] TOFU rules for the new keys (first seen is pinned; change follows the existing rotation
+      flow)
+
+**Acceptance:** downgrade and key-substitution tests pass in CLI, SDK and web.
+
+### E32-T14 — Web Push: keep message content out of push payloads
+
+- [ ] Audit `apps/api/internal/webpush` and `relay/push.go`: payloads carry only a wake-up, a
+      count and an opaque id, never sender names, subjects or bodies
+- [ ] Bump the relay patch version if anything changes
+
+**Acceptance:** a captured push payload reveals nothing beyond "something arrived".
+
+### E32-T15 — OAuth bridge signing keys
+
+- [ ] RSA-3072 for new signing keys (`rsaKeyBits`); existing keys retire on normal rotation
+- [ ] Offer ES384 in JWKS for clients that support it; track ML-DSA JOSE (`draft-ietf-cose-dilithium`)
+- [ ] Bump the OAuth `bridge.Version`
+
+**Acceptance:** JWKS serves RSA-3072 and ES384 keys, and existing clients keep working.
+
+### E32-T16 — TLS: assert hybrid key exchange on our endpoints
+
+- [ ] Integration check that the relay, OAuth and email bridge endpoints negotiate
+      `X25519MLKEM768` (Go `tls.ConnectionState().CurveID`), through Caddy and Cloudflare
+- [ ] Keep `MinVersion: TLS12` for federation with arbitrary hosts; prefer TLS 1.3 among our
+      own hosts
+
+**Acceptance:** the check runs in CI against a local Caddy, plus a manual production check
+recorded here.
+
+### E32-T17 — Integration journeys and docs
+
+- [ ] `apps/integration`: v1/v2 interop, re-wrap, downgrade refusal, hybrid signatures
+- [ ] `apps/docs`: a "Cryptography" page listing every primitive, what is post-quantum, and what
+      isn't and why (Web Push, WebAuthn)
+- [ ] `SECURITY.md`: link to the page
+
+**Acceptance:** docs list every primitive in the Background table with its status.
+
+## Out of scope
+
+- Moving WebAuthn or Web Push off P-256: browsers and authenticators decide.
+- Forward secrecy for messages (ratcheting). It is worth doing, and it would further shrink the
+  harvest window, but it is a separate protocol change. Propose it in EPIC-009 if wanted.
+- PQ for EPIC-030 peer-to-peer transports: they should adopt seal v2 when they are designed.
