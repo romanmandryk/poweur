@@ -12,7 +12,7 @@
  * it via the vectors in `test/conformance.test.ts`.
  */
 
-export const SDK_VERSION = "0.2.21";
+export const SDK_VERSION = "0.2.22";
 /** UTC `YYYY-MM-DD HH:MM` stamped when this package's patch version is bumped. */
 export const SDK_BUILD_TIME = "2026-10-21 16:15";
 

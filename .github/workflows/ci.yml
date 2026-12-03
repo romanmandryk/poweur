@@ -196,7 +196,9 @@ jobs:
             packages/identity/testdata/vectors/pow.json \
             packages/identity/testdata/vectors/pow-clamp.json \
             packages/identity/testdata/vectors/contacts.json \
-            packages/identity/testdata/vectors/inbox-policies.json
+            packages/identity/testdata/vectors/inbox-policies.json \
+            packages/identity/testdata/vectors/seal-v2.json \
+            packages/identity/testdata/vectors/xwing.json
 
       - run: pnpm client:typecheck
       - run: pnpm client:build

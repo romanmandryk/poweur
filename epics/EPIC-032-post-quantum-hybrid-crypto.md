@@ -1,6 +1,6 @@
 # EPIC-032 — Post-quantum hybrid cryptography: hybrid sealing first, hybrid identity signatures next
 
-- **Status:** proposed 2026-12-03
+- **Status:** in progress (T1, T2 done 2026-12-03); proposed 2026-12-03
 - **Priority:** P0 for tier 1 (sealing: harvest-now-decrypt-later exposure is live today), P1 for
   tier 2 (signatures), P2 for tier 3 (edges)
 - **Depends on:** EPIC-001 (identity document, resolution), EPIC-011 (seed, devices, rotation),
@@ -15,10 +15,10 @@
 | Task | Status | Notes |
 |------|--------|-------|
 | **Tier 1 — hybrid sealing (confidentiality)** | | |
-| E32-T1 Spec: hybrid seal, KEM key statement, downgrade rules, threat model | open | gate for T2–T9; new PCP |
-| E32-T2 Hybrid KEM primitive + seal v2 (Go + TS), shared vectors | open | X-Wing; `xwing-chacha20-poly1305` |
+| E32-T1 Spec: hybrid seal, KEM key statement, downgrade rules, threat model | done 2026-12-03 | [PCP-0012](../conventions/pcp-0012-hybrid-seal.md) (draft) |
+| E32-T2 Hybrid KEM primitive + seal v2 (Go + TS), shared vectors | done 2026-12-03 | SDK 0.2.22; Go `xwing.go`, `seal_v2.go`; TS `crypto/xwing.ts`; vectors `xwing.json`, `seal-v2.json`. Phone benchmark open |
 | E32-T3 Seed-derived KEM key; `kem` statement in `id.json`; DNS commitment | open | outside `CanonicalBytes` |
-| E32-T4 Relay and email bridge accept both seal algorithms | open | allowlists in `server.go`, `bridge/relay.go` |
+| E32-T4 Relay and email bridge accept both seal algorithms | open | smaller than planned: v2 keeps v1's wire shape, so relays already carry it; email bridge allowlist + size check left |
 | E32-T5 Senders seal hybrid when the recipient advertises it (CLI, SDK, web) | open | with downgrade protection |
 | E32-T6 Drive: hybrid node-key seals; re-wrap job; purge old wraps | open | at-rest data on relay / S3 |
 | E32-T7 Group keys: hybrid epoch keys | open | next epoch rotation migrates |
@@ -93,7 +93,7 @@ signatures survive the same attacks. Concretely:
   domain-separated (`poweur/msg/v1`, `poweur/drive/seal/v1`, …). A second algorithm can sit
   alongside the first.
 - **Every key comes from one seed** (`DeriveSeedKey`, HKDF with a per-purpose info string that is
-  "versioned so a future scheme can coexist"). A PQ key derived as `poweur/v2/kem` needs no new
+  "versioned so a future scheme can coexist"). A PQ key derived as `poweur/v1/kem` needs no new
   backup, no new enrollment and no new recovery path. Existing seed backups already cover it.
 - **`id.json` can carry self-signed statements outside its canonical bytes.** Both verifiers
   ignore unknown top-level fields, and EPIC-029 E29-T8 uses the same route for `RelaySet`. A new
@@ -122,10 +122,14 @@ signatures survive the same attacks. Concretely:
   combiner). It is a fixed construction with published test vectors, rather than a home-made
   combiner, and it is secure while either half holds. Its private key is a 32-byte seed, which
   fits our HKDF derivation exactly.
-- **Seal v2 = `xwing-chacha20-poly1305`.** It works like v1, with the X-Wing shared secret in
-  place of the X25519 one: HKDF-SHA256 over shared secret ‖ KEM ciphertext ‖ recipient public
-  key, salted with the same domain strings. The payload carries `kem_ciphertext` in place of
-  `ephemeral_public_key`. The domains get `/v2` variants so a v1 seal can never be opened as v2.
+- **Seal v2 = `xwing-chacha20-poly1305`** (decided in PCP-0012). It works like v1, with the
+  X-Wing shared secret in place of the X25519 one: HKDF-SHA256 with salt
+  `SHA-256(enc ‖ pk)`, and the algorithm name bound into both the HKDF info and the AAD. The
+  domain strings stay v1's, because the algorithm name already separates the two seals.
+  **The payload keeps v1's three fields,** with the 1120-byte X-Wing encapsulation in
+  `ephemeral_public_key`. Relays in production require exactly those fields and don't check
+  `alg`, so they carry v2 unchanged, and neither the envelope's canonical signing string nor
+  `SealedDocument` needs a new form.
 - **The KEM key reaches senders in a self-signed `kem` statement in `id.json`**, outside the
   canonical bytes, signed by the identity's Ed25519 key over a domain-separated encoding. Binding
   a PQ key with a classical signature is acceptable for confidentiality. Forging it needs an
@@ -139,8 +143,8 @@ signatures survive the same attacks. Concretely:
   hybrid for envelopes and session proofs. For identity documents, which are signed rarely and
   verified often, consider Ed25519 + SLH-DSA (hash-based, no lattice assumption), given the
   lattice news. Both halves must verify.
-- **No new secrets.** Every new key comes from the existing seed (`poweur/v2/kem`,
-  `poweur/v2/sig-mldsa`, …).
+- **No new secrets.** Every new key comes from the existing seed through the same HKDF
+  derivation (`poweur/v1/kem`, later `poweur/v1/sig-mldsa`, …).
 
 ## Tasks
 
@@ -148,37 +152,40 @@ signatures survive the same attacks. Concretely:
 
 Write a new PCP (next free number in `conventions/registry.json`) and extend PCP-0002.
 
-- [ ] Threat model: harvest-now-decrypt-later, a later break of Ed25519 / X25519 (quantum or
+- [x] Threat model: harvest-now-decrypt-later, a later break of Ed25519 / X25519 (quantum or
       classical), a later break of ML-KEM / ML-DSA (the lattice paper), active downgrade by a
       relay or network attacker
-- [ ] Seal v2 wire format: algorithm id, fields, base64url encoding, HKDF inputs, `/v2` domains
-- [ ] The `kem` statement: fields (`alg`, `public_key`, `created_at`, `signature`), signing
+- [x] Seal v2 wire format: algorithm id, fields, base64url encoding, HKDF inputs, `/v2` domains
+- [x] The `kem` statement: fields (`alg`, `public_key`, `created_at`, `signature`), signing
       domain, where it sits in `id.json`, and how it rotates with `previous_keys`
-- [ ] The DNS commitment record (`_poweur-enc.<id>` gains `poweur-kemhash=<sha256>`) and the rule
+- [x] The DNS commitment record (`_poweur-enc.<id>` gains `poweur-kemhash=<sha256>`) and the rule
       when web and DNS disagree (fail closed, as PCP-0002 already does for keys)
-- [ ] Downgrade rules for senders, receivers and contact pins; `require_pq` policy flag
-- [ ] Sizes and limits: envelope size caps on the relay and email bridge
+- [x] Downgrade rules for senders, receivers and contact pins; `require_pq` policy flag
+- [x] Sizes and limits: envelope size caps on the relay and email bridge
 
 **Acceptance:** the PCP is merged with status *draft*, and T2–T9 can be built from it without
 open questions.
 
 ### E32-T2 — Hybrid KEM primitive + seal v2 (Go + TS), shared vectors
 
-- [ ] Go: X-Wing on `crypto/mlkem` + `curve25519` + `crypto/sha3` in `packages/identity`
-      (`xwing.go`), or adopt a vetted implementation if T1 finds one that fits
-- [ ] TS: X-Wing on `@noble/post-quantum` (`ml_kem768`) + `@noble/curves` x25519, in
-      `client-ts/src/crypto`
-- [ ] Both pass the X-Wing draft's published test vectors
-- [ ] `SealV2` / `OpenV2` in Go and TS, with the v2 domains
-- [ ] Shared conformance vectors for seal v2 (same pattern as `resolve-store.json`): Go seals →
+- [x] Go: X-Wing on `crypto/mlkem` + `curve25519` + `crypto/sha3` in `packages/identity`
+      (`xwing.go`). Known-answer tests use `crypto/mlkem/mlkemtest` in a `go1.26` test file
+      only (`xwing_kat_test.go`)
+- [x] TS: `@noble/post-quantum` 0.7.1 `ml_kem768_x25519`, which is X-Wing, in
+      `client-ts/src/crypto/xwing.ts`
+- [x] Both pass the X-Wing draft's published test vectors
+- [x] `SealV2` / `OpenSealV2` / `OpenSealAny` in Go; `sealV2WithDomain` / `openSealV2WithDomain` / `openSealAny` in TS (v1 domains, PCP-0012)
+- [x] Shared conformance vectors for seal v2 (same pattern as `resolve-store.json`): Go seals →
       TS opens and TS seals → Go opens, plus tampered-ciphertext and wrong-domain failures
-- [ ] Benchmarks: seal and open time on desktop and on a mid-range phone (Capacitor shell)
+- [ ] Benchmarks: seal and open time on desktop and on a mid-range phone (Capacitor shell).
+      Desktop (M-series, 1 KB message): Go seal v2 0.17 ms (v1 0.09 ms), open 0.23 ms; TS
+      (noble) seal 1.5 ms, open 1.6 ms. Phone still open
 
 **Acceptance:** vectors pass in both languages. No call site uses v2 yet.
 
 ### E32-T3 — Seed-derived KEM key; `kem` statement in `id.json`; DNS commitment
 
-- [ ] `DeriveKEMKey(seed)` with info `poweur/v2/kem` (Go + TS)
+- [ ] `DeriveKEMKey(seed)` with info `poweur/v1/kem` (Go + TS)
 - [ ] Build, sign and verify the `kem` statement; `ParseDocument` / `parseDocument` expose it,
       and old verifiers still accept the document unchanged
 - [ ] Relay: registration and document updates keep the statement; `wellknown.go` serves it

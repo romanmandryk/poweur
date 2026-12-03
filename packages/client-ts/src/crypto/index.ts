@@ -23,23 +23,15 @@ import {
   utf8,
 } from "../encoding.js";
 import { PoweurError } from "../errors.js";
+import { type SealDomain, validateSealDomain } from "./domains.js";
+import { SEAL_ALG_V2 as SEAL_ALG_V2_NAME, openSealV2WithDomain } from "./xwing.js";
 import { ENCRYPTION_ALG, type EncryptionMeta } from "../types.js";
 
 export { ENCRYPTION_ALG };
 
 /** HKDF info and AAD prefix — must match Go byte for byte. */
 const KDF_INFO = "poweur/msg/v1";
-export type SealDomain = "poweur/msg/v1" | "poweur/drive/seal/v1" | "poweur/drive/name/v1" | "poweur/drive/record/v1" | "poweur/group/key/v1" | "poweur/email/blob/v1" | "poweur/email/upload/v1";
-
-function validateSealDomain(domain: SealDomain, context: Uint8Array): void {
-  if (domain === "poweur/msg/v1") {
-    if (context.length !== 0) throw new PoweurError("invalid_argument", "message seals do not accept extra context");
-  } else if (["poweur/drive/seal/v1", "poweur/drive/name/v1", "poweur/drive/record/v1", "poweur/group/key/v1", "poweur/email/blob/v1", "poweur/email/upload/v1"].includes(domain)) {
-    if (context.length === 0) throw new PoweurError("invalid_argument", "this seal domain requires context");
-  } else {
-    throw new PoweurError("invalid_argument", "unsupported seal domain");
-  }
-}
+export type { SealDomain };
 
 // ── Ed25519 ──────────────────────────────────────────────────────────────────
 
@@ -293,3 +285,44 @@ export {
   type DerivedSigningKey,
   type DerivedEncryptionKey,
 } from "./seed.js";
+
+// ── Hybrid post-quantum seal (PCP-0012, EPIC-032) ────────────────────────────
+
+export {
+  SEAL_ALG_V2,
+  XWING_KEY_PREFIX,
+  XWING_SEED_SIZE,
+  XWING_PUBLIC_KEY_SIZE,
+  XWING_CIPHERTEXT_SIZE,
+  generateKEMKeypair,
+  xwingPublicKey,
+  formatXWingPublicKey,
+  parseXWingPublicKey,
+  sealV2WithDomain,
+  openSealV2WithDomain,
+  type KEMKeypair,
+} from "./xwing.js";
+
+/**
+ * Open a payload by its algorithm name: v1 with the X25519 private key, v2
+ * with the X-Wing seed. Any other name is refused, and a v2 seal is never
+ * retried as v1. Twin of Go `OpenSealAny`.
+ */
+export function openSealAny(
+  alg: string,
+  x25519PrivateKey: Uint8Array | undefined,
+  kemSeed: Uint8Array | undefined,
+  payload: SealedPayload,
+  domain: SealDomain,
+  context: Uint8Array,
+): Uint8Array {
+  if (alg === ENCRYPTION_ALG) {
+    if (!x25519PrivateKey) throw new PoweurError("decrypt_failed", "no x25519 key to open this seal");
+    return openWithDomain(x25519PrivateKey, payload, domain, context);
+  }
+  if (alg === SEAL_ALG_V2_NAME) {
+    if (!kemSeed) throw new PoweurError("decrypt_failed", "no x-wing key to open a post-quantum seal");
+    return openSealV2WithDomain(kemSeed, payload, domain, context);
+  }
+  throw new PoweurError("decrypt_failed", `unsupported seal algorithm "${alg}"`);
+}
