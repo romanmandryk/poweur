@@ -14,7 +14,7 @@
 
 export const SDK_VERSION = "0.2.22";
 /** UTC `YYYY-MM-DD HH:MM` stamped when this package's patch version is bumped. */
-export const SDK_BUILD_TIME = "2026-10-21 16:15";
+export const SDK_BUILD_TIME = "2026-12-03 21:04";
 
 export * from "./types.js";
 export * from "./errors.js";
