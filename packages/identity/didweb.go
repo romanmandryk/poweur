@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"encoding/base64"
 	"fmt"
 	"strings"
 )
@@ -27,8 +28,12 @@ type DIDVerificationMethod struct {
 
 type DIDKeyJWK struct {
 	KTY string `json:"kty"`
-	CRV string `json:"crv"`
-	X   string `json:"x"`
+	CRV string `json:"crv,omitempty"`
+	X   string `json:"x,omitempty"`
+	// Alg and Pub carry an algorithm key pair (kty "AKP", the JOSE
+	// representation drafted for post-quantum keys): the X-Wing key.
+	Alg string `json:"alg,omitempty"`
+	Pub string `json:"pub,omitempty"`
 	Use string `json:"use,omitempty"`
 }
 
@@ -81,6 +86,18 @@ func DIDWeb(doc IdentityDocument) (DIDWebDocument, error) {
 			},
 		})
 		out.KeyAgreement = []string{encID}
+	}
+	// A valid kem statement adds the X-Wing key (PCP-0012). An invalid one
+	// is left out, as every client treats it as absent.
+	if kem, ok, err := doc.VerifiedKEMKey(); err == nil && ok {
+		kemID := did + "#kem-key"
+		out.VerificationMethod = append(out.VerificationMethod, DIDVerificationMethod{
+			ID:           kemID,
+			Type:         "JsonWebKey",
+			Controller:   did,
+			PublicKeyJWK: DIDKeyJWK{KTY: "AKP", Alg: "X-Wing", Pub: base64.RawURLEncoding.EncodeToString(kem), Use: "enc"},
+		})
+		out.KeyAgreement = append(out.KeyAgreement, kemID)
 	}
 	if relay := strings.TrimSpace(doc.Relay); relay != "" {
 		if !strings.Contains(relay, "://") {

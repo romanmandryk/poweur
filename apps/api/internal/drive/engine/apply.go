@@ -387,7 +387,7 @@ func applyOp(st *state, seq uint64, index int, op journalOp) error {
 		for _, hash := range m.Pages {
 			st.Used += st.refPage(hash)
 		}
-		st.Versions[m.Version] = &version{Node: m.Node, Hash: op.ManifestHash, Pages: append([]string(nil), m.Pages...)}
+		st.Versions[m.Version] = &version{Node: m.Node, Hash: op.ManifestHash, Pages: append([]string(nil), m.Pages...), Seq: seq}
 		if m.Folder != "" && (m.Operation == drive.OpCreate || m.Operation == drive.OpMove) {
 			if n.NameHash != "" {
 				delete(st.Names, nameKey(n.Folder, n.NameHash))
@@ -470,6 +470,7 @@ func applyOp(st *state, seq uint64, index int, op journalOp) error {
 				freed, _ := st.unrefPage(hash)
 				st.Used -= freed
 			}
+			st.markRedact(v.Seq)
 			delete(st.Versions, id)
 		}
 		for _, id := range op.GC.Stripped {

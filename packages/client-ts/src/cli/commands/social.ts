@@ -132,7 +132,7 @@ export async function requestsCommand(argv: string[], streams: Streams): Promise
 
 export async function policyCommand(argv: string[], streams: Streams): Promise<number> {
   const sub = argv[0];
-  const args = parseArgs(argv.slice(1), { bool: [...COMMON_BOOL, "anon-allow"] });
+  const args = parseArgs(argv.slice(1), { bool: [...COMMON_BOOL, "anon-allow", "require-pq"] });
   const { client } = await openClient({
     ...(flagString(args, "use-identity") ? { identity: flagString(args, "use-identity") } : {}),
   });
@@ -156,6 +156,11 @@ export async function policyCommand(argv: string[], streams: Streams): Promise<n
     } else {
       streams.stdout("anonymous: denied (default)\n");
     }
+    streams.stdout(
+      policy.require_pq
+        ? "post-quantum: required (classical messages are refused)\n"
+        : "post-quantum: preferred, classical accepted (default)\n",
+    );
     return 0;
   }
 
@@ -182,7 +187,9 @@ export async function policyCommand(argv: string[], streams: Streams): Promise<n
           : {}),
       };
     }
-    const policy = await client.setPolicy(mode, anonymous);
+    const policy = await client.setPolicy(mode, anonymous, undefined, undefined, undefined, {
+      requirePQ: flagBool(args, "require-pq"),
+    });
     const note = policy.anonymous?.allow
       ? ` (anonymous allowed, challenge=${effectiveChallenge(policy.anonymous)})`
       : "";

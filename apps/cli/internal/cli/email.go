@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/poweur/cli/internal/config"
+	cryptoe2e "github.com/poweur/cli/internal/crypto"
 	"github.com/poweur/cli/internal/identity"
 	idpkg "github.com/poweur/identity"
 )
@@ -374,7 +375,7 @@ func runEmailSend(args []string, stdout, stderr io.Writer) int {
 		send.HTML = string(raw)
 	}
 	if len(attach) > 0 {
-		atts, err := prepareEmailAttachments(ctx, identityValue, priv, state.Bridge, attach)
+		atts, err := prepareEmailAttachments(ctx, cfg, identityValue, priv, state.Bridge, attach)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -399,7 +400,7 @@ func runEmailSend(args []string, stdout, stderr io.Writer) int {
 
 // prepareEmailAttachments inlines small attachments and uploads the rest to
 // the bridge, sealed to its key.
-func prepareEmailAttachments(ctx context.Context, identityValue string, priv ed25519.PrivateKey, bridge string, paths []string) ([]idpkg.EmailOutAttachment, error) {
+func prepareEmailAttachments(ctx context.Context, cfg config.Config, identityValue string, priv ed25519.PrivateKey, bridge string, paths []string) ([]idpkg.EmailOutAttachment, error) {
 	type file struct {
 		name, mime string
 		data       []byte
@@ -425,7 +426,7 @@ func prepareEmailAttachments(ctx context.Context, identityValue string, priv ed2
 		if total <= maxInlineAttachments {
 			a.Data = base64.StdEncoding.EncodeToString(f.data)
 		} else {
-			id, sum, err := uploadEmailAttachment(ctx, identityValue, priv, bridge, f.data)
+			id, sum, err := uploadEmailAttachment(ctx, cfg, identityValue, priv, bridge, f.data)
 			if err != nil {
 				return nil, fmt.Errorf("upload %s: %w", f.name, err)
 			}
@@ -436,7 +437,7 @@ func prepareEmailAttachments(ctx context.Context, identityValue string, priv ed2
 	return out, nil
 }
 
-func uploadEmailAttachment(ctx context.Context, identityValue string, priv ed25519.PrivateKey, bridge string, data []byte) (string, string, error) {
+func uploadEmailAttachment(ctx context.Context, cfg config.Config, identityValue string, priv ed25519.PrivateKey, bridge string, data []byte) (string, string, error) {
 	caps, err := identity.FetchCapabilities(ctx, bridge)
 	if err != nil {
 		return "", "", fmt.Errorf("bridge capabilities: %w", err)
@@ -445,16 +446,26 @@ func uploadEmailAttachment(ctx context.Context, identityValue string, priv ed255
 	if api == "" {
 		return "", "", fmt.Errorf("%s advertises no upload endpoint; attachments must fit %d KB", bridge, maxInlineAttachments/1024)
 	}
-	encPub, err := identity.LookupEncryptionKey(ctx, bridge)
+	encPub, resolved, err := identity.LookupEncryptionKeyCached(ctx, bridge)
 	if err != nil || len(encPub) != 32 {
 		return "", "", fmt.Errorf("bridge encryption key: %v", err)
 	}
 	uploadID := idpkg.NewThreadID()
-	sealed, err := idpkg.Seal(encPub, data, idpkg.EmailUploadSealDomain, idpkg.EmailBlobContext(uploadID))
+	// Seal v2 when the bridge publishes an X-Wing key (PCP-0012); the alg
+	// rides beside the payload, absent for v1 as older bridges expect.
+	alg, sealed, err := idpkg.SealFor(cryptoe2e.RecipientKeysFor(encPub, recipientDocument(ctx, cfg, bridge, resolved)), data,
+		idpkg.EmailUploadSealDomain, idpkg.EmailBlobContext(uploadID))
 	if err != nil {
 		return "", "", err
 	}
-	body, _ := json.Marshal(sealed)
+	upload := struct {
+		Alg string `json:"alg,omitempty"`
+		idpkg.SealedPayload
+	}{SealedPayload: sealed}
+	if alg != idpkg.SealAlgorithm {
+		upload.Alg = alg
+	}
+	body, _ := json.Marshal(upload)
 	digest := sha256.Sum256(body)
 	issued := time.Now().UTC().Format(time.RFC3339)
 	nonceBytes := make([]byte, 16)
@@ -685,13 +696,13 @@ func runEmailRead(args []string, stdout, stderr io.Writer) int {
 	}
 	m := found.Email
 	ctx := context.Background()
-	var encPriv []byte
+	var encPriv cryptoe2e.DecryptKeys
 	if *saveDir != "" || *rawOut != "" {
 		cfg, err := config.Load()
 		if err == nil {
-			encPriv, _ = identity.LoadEncryptionPrivateKey(identity.EncryptionKeyPath(cfg.KeysDir, store.identity))
+			encPriv = loadDecryptKeys(cfg.KeysDir, store.identity)
 		}
-		if encPriv == nil {
+		if encPriv.X25519 == nil && encPriv.KEM == nil {
 			fmt.Fprintln(stderr, "no local encryption key to open attachments with")
 			return 1
 		}
@@ -769,7 +780,7 @@ func joinAddresses(list []idpkg.EmailAddress) string {
 	return strings.Join(parts, ", ")
 }
 
-func attachmentBytes(ctx context.Context, encPriv []byte, a idpkg.EmailAttachment) ([]byte, error) {
+func attachmentBytes(ctx context.Context, encPriv cryptoe2e.DecryptKeys, a idpkg.EmailAttachment) ([]byte, error) {
 	if a.Data != "" {
 		return base64.StdEncoding.DecodeString(a.Data)
 	}
@@ -780,7 +791,7 @@ func attachmentBytes(ctx context.Context, encPriv []byte, a idpkg.EmailAttachmen
 }
 
 // fetchEmailBlob downloads a blob the bridge keeps for us and opens it.
-func fetchEmailBlob(ctx context.Context, encPriv []byte, ref idpkg.EmailBlobRef) ([]byte, error) {
+func fetchEmailBlob(ctx context.Context, encPriv cryptoe2e.DecryptKeys, ref idpkg.EmailBlobRef) ([]byte, error) {
 	if !strings.HasPrefix(ref.URL, "https://") && !strings.HasPrefix(ref.URL, "http://") {
 		return nil, errors.New("blob url must be http(s)")
 	}
@@ -799,11 +810,14 @@ func fetchEmailBlob(ctx context.Context, encPriv []byte, ref idpkg.EmailBlobRef)
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("blob fetch: HTTP %d", resp.StatusCode)
 	}
-	var sealed idpkg.SealedPayload
+	var sealed struct {
+		Alg string `json:"alg"` // empty for v1; v2 when we publish an X-Wing key (PCP-0012)
+		idpkg.SealedPayload
+	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*idpkg.MaxEmailBlobBytes)).Decode(&sealed); err != nil {
 		return nil, err
 	}
-	plain, err := idpkg.OpenSeal(encPriv, sealed, idpkg.EmailBlobSealDomain, idpkg.EmailBlobContext(ref.ID))
+	plain, err := cryptoe2e.OpenAny(encPriv, sealed.Alg, sealed.SealedPayload, idpkg.EmailBlobSealDomain, idpkg.EmailBlobContext(ref.ID))
 	if err != nil {
 		return nil, err
 	}

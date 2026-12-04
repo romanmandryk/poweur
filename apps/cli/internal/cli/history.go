@@ -38,8 +38,11 @@ type historyStore struct {
 	priv     ed25519.PrivateKey
 	// encPriv is the identity's X25519 private key: history is sealed to the
 	// owner's own encryption key, so this both seals and opens.
-	encPriv  []byte
-	encPub   []byte
+	encPriv []byte
+	encPub  []byte
+	// kemSeed is the identity's X-Wing seed (PCP-0012): when present, new
+	// history documents are sealed with v2 (EPIC-032 E32-T19).
+	kemSeed  []byte
 	files    *driveclient.Files
 	private  *driveclient.File
 	messages *driveclient.File
@@ -61,9 +64,10 @@ func openHistoryStore(useIdentity string) (*historyStore, error) {
 	if err != nil {
 		return nil, err
 	}
+	kemSeed, _ := identity.LoadKEMSeed(cfg.KeysDir, identityValue)
 	return &historyStore{
 		relayURL: cfg.RelayURL, identity: identityValue, priv: priv,
-		encPriv: encPriv, encPub: encPub,
+		encPriv: encPriv, encPub: encPub, kemSeed: kemSeed,
 	}, nil
 }
 
@@ -74,13 +78,19 @@ func (h *historyStore) seal(doc any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	sealed, err := cryptoe2e.Encrypt(h.encPub, plaintext)
+	keys := idpkg.RecipientKeys{X25519: h.encPub}
+	if len(h.kemSeed) > 0 {
+		if keys.KEM, err = idpkg.XWingPublicKey(h.kemSeed); err != nil {
+			return nil, err
+		}
+	}
+	alg, sealed, err := idpkg.SealFor(keys, plaintext, idpkg.MessageSealDomain, nil)
 	if err != nil {
 		return nil, err
 	}
 	return json.MarshalIndent(idpkg.SealedDocument{
 		Version:            idpkg.HistoryVersion,
-		Alg:                cryptoe2e.AlgName,
+		Alg:                alg,
 		EphemeralPublicKey: sealed.EphemeralPublicKey,
 		Nonce:              sealed.Nonce,
 		Ciphertext:         sealed.Ciphertext,
@@ -93,7 +103,7 @@ func (h *historyStore) open(raw []byte, into any) error {
 	if err != nil {
 		return err
 	}
-	plaintext, err := cryptoe2e.Decrypt(h.encPriv, cryptoe2e.EncryptedPayload{
+	plaintext, err := cryptoe2e.DecryptAny(cryptoe2e.DecryptKeys{X25519: h.encPriv, KEM: h.kemSeed}, doc.Alg, cryptoe2e.EncryptedPayload{
 		Ciphertext:         doc.Ciphertext,
 		EphemeralPublicKey: doc.EphemeralPublicKey,
 		Nonce:              doc.Nonce,

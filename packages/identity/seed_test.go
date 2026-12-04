@@ -140,6 +140,8 @@ type seedDerivationVector struct {
 	EncryptionPublicKey string `json:"encryption_public_key"`
 	EncryptionPrivate   string `json:"encryption_private_key"`
 	VaultKey            string `json:"vault_key"`
+	KEMSeed             string `json:"kem_seed"`
+	KEMPublicKey        string `json:"kem_public_key"`
 	Signature           string `json:"signature"`
 }
 
@@ -173,6 +175,10 @@ func TestVectors_SeedDerivation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s vault: %v", tc.name, err)
 		}
+		kemPub, kemSeed, err := DeriveKEMKey(tc.seed)
+		if err != nil {
+			t.Fatalf("%s kem: %v", tc.name, err)
+		}
 		vectors = append(vectors, seedDerivationVector{
 			Name:                tc.name,
 			Seed:                b64(tc.seed),
@@ -181,6 +187,8 @@ func TestVectors_SeedDerivation(t *testing.T) {
 			EncryptionPublicKey: FormatX25519PublicKey(encPub),
 			EncryptionPrivate:   b64(encPriv),
 			VaultKey:            b64(vault),
+			KEMSeed:             b64(kemSeed),
+			KEMPublicKey:        FormatXWingPublicKey(kemPub),
 			Signature:           b64(ed25519.Sign(signPriv, []byte(VectorSeedMessage))),
 		})
 	}
@@ -191,6 +199,7 @@ func TestVectors_SeedDerivation(t *testing.T) {
 			"signing":    SeedInfoSigning,
 			"encryption": SeedInfoEncryption,
 			"vault":      SeedInfoVault,
+			"kem":        SeedInfoKEM,
 		},
 		"vectors": vectors,
 	})

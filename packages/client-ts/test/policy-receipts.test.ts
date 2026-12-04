@@ -58,3 +58,12 @@ describe("trusted sign-in services (EPIC-022 E22-T7)", () => {
     expect([...SYSTEM_MESSAGE_TYPES]).toEqual([...SYSTEM_MESSAGE_TYPES].sort());
   });
 });
+
+describe("require_pq (EPIC-032)", () => {
+  it("is written only when asked for, and validated as a boolean", async () => {
+    const dav = { writeJson: async () => {} };
+    expect((await writeInboxPolicy(dav as never, "open")).require_pq).toBeUndefined();
+    expect((await writeInboxPolicy(dav as never, "open", undefined, undefined, undefined, undefined, { requirePQ: true })).require_pq).toBe(true);
+    expect(() => validateInboxPolicy({ version: 1, mode: "open", require_pq: "yes" } as unknown as InboxPolicy)).toThrow();
+  });
+});

@@ -221,4 +221,31 @@ describe("email blobs", () => {
     const opened = openWithDomain(keys.privateKey, { ciphertext: wire.ciphertext, ephemeralPublicKey: wire.ephemeral_public_key, nonce: wire.nonce }, "poweur/email/upload/v1", emailBlobContext("u1"));
     expect(Array.from(opened)).toEqual([1, 2, 3]);
   });
+
+  // EPIC-032 E32-T8: seal v2 both ways when an X-Wing key is advertised.
+  it("seals uploads with v2 to a bridge that publishes an X-Wing key", async () => {
+    const { generateKEMKeypair, openSealV2WithDomain } = await import("../src/crypto/xwing.js");
+    const x = generateEncryptionKeypair();
+    const kem = generateKEMKeypair();
+    const wire = JSON.parse(sealEmailUpload({ x25519: x.publicKey, kem: kem.publicKey }, new Uint8Array([4, 5]), "u2"));
+    expect(wire.alg).toBe("xwing-chacha20-poly1305");
+    const opened = openSealV2WithDomain(kem.seed, { ciphertext: wire.ciphertext, ephemeralPublicKey: wire.ephemeral_public_key, nonce: wire.nonce }, "poweur/email/upload/v1", emailBlobContext("u2"));
+    expect(Array.from(opened)).toEqual([4, 5]);
+    expect(JSON.parse(sealEmailUpload(x.publicKey, new Uint8Array([1]), "u3")).alg).toBeUndefined();
+  });
+
+  it("opens a v2 blob with the decryptor's X-Wing seed", async () => {
+    const { generateKEMKeypair, sealV2WithDomain } = await import("../src/crypto/xwing.js");
+    const kem = generateKEMKeypair();
+    const plain = new TextEncoder().encode("pq attachment");
+    const sealed = sealV2WithDomain(kem.publicKey, plain, EMAIL_BLOB_SEAL_DOMAIN, emailBlobContext("b9"));
+    const body = JSON.stringify({ alg: "xwing-chacha20-poly1305", ciphertext: sealed.ciphertext, ephemeral_public_key: sealed.ephemeralPublicKey, nonce: sealed.nonce });
+    const fetchImpl = (async () => new Response(body, { status: 200 })) as unknown as typeof fetch;
+    const x = generateEncryptionKeypair();
+    const decryptor = { encryptionPublicKey: "", privateKeyBytes: async () => x.privateKey, kemSeedBytes: async () => kem.seed } as any;
+    const out = await openEmailBlob(decryptor, { id: "b9", url: "https://bridge.example/blobs/b9", size: plain.length, sha256: "" }, fetchImpl);
+    expect(new TextDecoder().decode(out)).toBe("pq attachment");
+    const classicalOnly = { encryptionPublicKey: "", privateKeyBytes: async () => x.privateKey } as any;
+    await expect(openEmailBlob(classicalOnly, { id: "b9", url: "https://bridge.example/blobs/b9", size: plain.length, sha256: "" }, fetchImpl)).rejects.toThrow(/x-wing/);
+  });
 });

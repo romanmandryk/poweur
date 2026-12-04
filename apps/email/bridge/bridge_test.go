@@ -653,7 +653,7 @@ func TestUploadedAttachmentIsSent(t *testing.T) {
 		t.Fatalf("attachment not in message: %v", sent)
 	}
 	// Someone else's send cannot use it.
-	if _, err := b.Blobs.TakeUpload(context.Background(), "mallory.poweur.test", id, nil); err == nil {
+	if _, err := b.Blobs.TakeUpload(context.Background(), "mallory.poweur.test", id, nil, nil); err == nil {
 		t.Fatal("another identity took the upload")
 	}
 }

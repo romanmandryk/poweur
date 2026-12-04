@@ -2,7 +2,8 @@
 import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { concatBytes, randomBytes, utf8 } from "../encoding.js";
-import { openWithDomain, sealWithDomain, type SealedPayload } from "../crypto/index.js";
+import type { SealedPayload } from "../crypto/index.js";
+import { nodeOpener, openWith, sealTo, type Opener } from "./pq.js";
 
 export const MAX_PLAINTEXT = 4 * 1024 * 1024;
 export const PADDING_BUCKET = 4096;
@@ -25,13 +26,20 @@ export function driveContext(owner: string, node: string, purpose: string, gener
   return concatBytes(...fields);
 }
 
+/** Wrap a key to an X-Wing (seal v2) or, for older recipients, X25519 (v1) public key. */
 export function sealKey(publicKey: Uint8Array, key: Uint8Array, context: Uint8Array): SealedPayload {
   if (key.length !== 32) throw new Error("key must be 32 bytes");
-  return sealWithDomain(publicKey, key, "poweur/drive/seal/v1", context);
+  return sealTo(publicKey, key, "poweur/drive/seal/v1", context);
 }
 
+/** Open a key sealed to a node (v1 or v2). */
 export function openKey(privateKey: Uint8Array, payload: SealedPayload, context: Uint8Array): Uint8Array {
-  const key = openWithDomain(privateKey, payload, "poweur/drive/seal/v1", context);
+  return openKeyWith(nodeOpener(privateKey), payload, context);
+}
+
+/** Open with explicit keys: an identity's X25519 key and X-Wing seed for the root and shares. */
+export function openKeyWith(opener: Opener, payload: SealedPayload, context: Uint8Array): Uint8Array {
+  const key = openWith(opener, payload, "poweur/drive/seal/v1", context);
   if (key.length !== 32) throw new Error("invalid sealed key length");
   return key;
 }

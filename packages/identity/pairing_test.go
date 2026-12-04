@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
@@ -336,5 +337,82 @@ func TestApproveLink(t *testing.T) {
 	}
 	if _, ok := SignInRequestURI(pair); ok {
 		t.Fatal("a pairing link read as a sign-in reference")
+	}
+}
+
+// ── Post-quantum pairing (EPIC-032 E32-T18) ──────────────────────────────────
+
+func TestPairingSeedPostQuantum(t *testing.T) {
+	kemPub, kemSeed, _ := GenerateXWingKeypair()
+	ephPub := base64.RawURLEncoding.EncodeToString(kemPub)
+	nonce := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
+	commitment := PairingCommitment(ephPub, nonce)
+	if err := VerifyPairingReveal(commitment, ephPub, nonce); err != nil {
+		t.Fatalf("x-wing reveal: %v", err)
+	}
+	if !PairingKeyIsPostQuantum(ephPub) {
+		t.Fatal("x-wing key not recognised")
+	}
+	seed := bytes.Repeat([]byte{7}, SeedLen)
+
+	sealed, err := SealPairingSeed(ephPub, commitment, seed, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sealed, `"alg":"`+SealAlgorithmV2+`"`) {
+		t.Fatalf("not a v2 seal: %s", sealed)
+	}
+	got, err := OpenPairingSeed(sealed, commitment, kemSeed, true)
+	if err != nil || !bytes.Equal(got, seed) {
+		t.Fatalf("open: %v", err)
+	}
+	// Bound to this pairing: another commitment does not open it.
+	if _, err := OpenPairingSeed(sealed, PairingCommitment(ephPub, base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))), kemSeed, true); err == nil {
+		t.Fatal("opened under another commitment")
+	}
+}
+
+func TestPairingSeedClassicalNeedsConsent(t *testing.T) {
+	pub, priv, _ := GenerateX25519Keypair()
+	ephPub := base64.RawURLEncoding.EncodeToString(pub)
+	commitment := PairingCommitment(ephPub, base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32)))
+	seed := bytes.Repeat([]byte{7}, SeedLen)
+	if PairingKeyIsPostQuantum(ephPub) {
+		t.Fatal("x25519 key called post-quantum")
+	}
+	if _, err := SealPairingSeed(ephPub, commitment, seed, false); !errors.Is(err, ErrClassicalPairing) {
+		t.Fatalf("classical without consent: %v", err)
+	}
+	sealed, err := SealPairingSeed(ephPub, commitment, seed, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The exact shape older builds open: no alg, seal v1, message domain.
+	if strings.Contains(sealed, `"alg"`) {
+		t.Fatalf("classical seal names an alg older builds don't expect: %s", sealed)
+	}
+	got, err := OpenPairingSeed(sealed, commitment, priv, false)
+	if err != nil || !bytes.Equal(got, seed) {
+		t.Fatalf("open: %v", err)
+	}
+}
+
+func TestPairingSeedRefusesDowngradeAndJunk(t *testing.T) {
+	_, kemSeed, _ := GenerateXWingKeypair()
+	xPub, _, _ := GenerateX25519Keypair()
+	seed := bytes.Repeat([]byte{7}, SeedLen)
+	classical, _ := SealPairingSeed(base64.RawURLEncoding.EncodeToString(xPub), "c", seed, true)
+	// A device that offered X-Wing never accepts a v1 seal.
+	if _, err := OpenPairingSeed(classical, "c", kemSeed, true); err == nil {
+		t.Fatal("post-quantum device accepted a classical seal")
+	}
+	if _, err := SealPairingSeed(base64.RawURLEncoding.EncodeToString(make([]byte, 64)), "c", seed, true); err == nil {
+		t.Fatal("64-byte key accepted")
+	}
+	if err := VerifyPairingReveal("c", base64.RawURLEncoding.EncodeToString(make([]byte, 64)), base64.RawURLEncoding.EncodeToString(make([]byte, 32))); err == nil {
+		t.Fatal("64-byte reveal accepted")
+	}
+	if _, err := OpenPairingSeed(`{"alg":"rot13"}`, "c", kemSeed, false); err == nil {
+		t.Fatal("unknown alg accepted")
 	}
 }

@@ -173,6 +173,10 @@ func (s *Server) handleAnonMessage(w http.ResponseWriter, r *http.Request, msg M
 			"messages must be end-to-end encrypted (alg, ephemeral_public_key, nonce required)")
 		return
 	}
+	if detail := checkSealShape(msg.Encryption.Alg, msg.Encryption.EphemeralPublicKey); detail != "" {
+		writeError(w, http.StatusBadRequest, "invalid_encryption", detail)
+		return
+	}
 	// The same envelope rules as a signed message (E09-T3) — and the
 	// `sys.*` guard matters more here, not less: an anonymous sender has no
 	// identity to hold responsible for claiming to be a system message.
@@ -203,6 +207,10 @@ func (s *Server) handleAnonMessage(w http.ResponseWriter, r *http.Request, msg M
 		return
 	}
 	anon := *policy.Anonymous
+	if !policy.AdmitsSeal(msg.Encryption.Alg) {
+		writeError(w, http.StatusUnprocessableEntity, "pq_required", pqRequiredDetail)
+		return
+	}
 
 	if len(msg.Payload) > anon.EffectiveMaxBytes() {
 		writeError(w, http.StatusRequestEntityTooLarge, "anon_too_large", "anonymous message exceeds the recipient's size limit")

@@ -1,9 +1,11 @@
 /** Encrypted owner file workflows. Names and keys never leave this client. */
 import { argon2id } from "@noble/hashes/argon2.js";
 import { signBytes, x25519PublicKey, type SealedPayload } from "../crypto/index.js";
-import { fromBase64, randomBytes, toBase64url, utf8 } from "../encoding.js";
+import { equalBytes, fromBase64, randomBytes, toBase64url, utf8 } from "../encoding.js";
+import { xwingPublicKey } from "../crypto/xwing.js";
+import { nodeKEMPublic, nodeOpener, type Opener } from "./pq.js";
 import { DriveClient, type DriveListing, type DriveNode, type ListedNode } from "./client.js";
-import { driveContext, encryptChunk, decryptChunk, sealKey, openKey, MAX_PLAINTEXT } from "./crypto.js";
+import { driveContext, encryptChunk, decryptChunk, sealKey, openKey, openKeyWith, MAX_PLAINTEXT } from "./crypto.js";
 import { canonicalManifest, publicNameHash, verifyManifest, verifyManifestPages, splitPages, type Manifest, type FileMode } from "./manifest.js";
 import { nameHash, sealName, openName, normalizeName } from "./names.js";
 import { appendRecordHash, canonicalAppendRecord, openRecordContent, sealRecordContent, verifyAppendRecord, verifyNextRecord, type AppendRecord, type ChunkRef, type DriveSealedPayload } from "./records.js";
@@ -19,21 +21,29 @@ export interface FileKeys {
   /** Sign binary canonical bytes without converting them to UTF-8 text. */
   sign(bytes: Uint8Array): Promise<Uint8Array>;
   encryptionPrivateKey: Uint8Array;
+  /** The identity's X-Wing seed (PCP-0012): with it the root and shares to
+   * this identity are sealed and opened post-quantum (EPIC-032 T6). */
+  kemSeed?: Uint8Array | null;
   /** Resolves collaborators. The owner's own key is used without this. */
   authorKey?(author: string): Promise<Uint8Array>;
   /** Resolves a group identity's members and admins, to verify versions
    * written through a share to the group. Without it they fail closed. */
   groupMembers?(group: string): Promise<string[]>;
-  /** Resolves a member's X25519 encryption key, to re-issue their share
-   * after a key rotation. Without it rotation reports their share as stale. */
+  /** Resolves the key a member's share is sealed to: their X-Wing key when
+   * they publish one, else their X25519 key (see `recipientPublic`). Used to
+   * re-issue shares after a rotation; without it they are reported stale. */
   encryptionKey?(member: string): Promise<Uint8Array>;
   /** Per group the caller belongs to, the group's epoch private keys newest
    * first (E24-T3, from `groups.keys()`): a share to that group is theirs. */
   groupKeys?: Record<string, Uint8Array[]>;
 }
 /** Adapter for CLI/local key custody. Browser callers can supply their own signer. */
-export function fileKeys(signingPrivateKey: Uint8Array, encryptionPrivateKey: Uint8Array): FileKeys {
-  return { sign: async bytes => signBytes(signingPrivateKey, bytes), encryptionPrivateKey };
+export function fileKeys(signingPrivateKey: Uint8Array, encryptionPrivateKey: Uint8Array, kemSeed?: Uint8Array | null): FileKeys {
+  return { sign: async bytes => signBytes(signingPrivateKey, bytes), encryptionPrivateKey, ...(kemSeed ? { kemSeed } : {}) };
+}
+/** A share's node_public: the node's X-Wing key now, its X25519 key on older shares. */
+function nodePublicMatches(nodeKey: Uint8Array, nodePublic: string): boolean {
+  return toBase64url(nodeKEMPublic(nodeKey)) === nodePublic || toBase64url(x25519PublicKey(nodeKey)) === nodePublic;
 }
 export interface OpenFile {
   manifest: Manifest;
@@ -75,6 +85,22 @@ export class DriveFiles {
     if (keys.encryptionPrivateKey.length !== 32) throw new Error("invalid encryption key");
   }
   private context(m: Manifest, purpose: string): Uint8Array { return driveContext(m.drive, m.node, purpose, m.generation); }
+  /** The caller identity's own key (a link secret opens like a node key). */
+  private isIdentityKey(key: Uint8Array): boolean {
+    return !this.client.link && equalBytes(key, this.keys.encryptionPrivateKey);
+  }
+  /**
+   * What a child of parentKey is sealed to (EPIC-032 T6): the identity's
+   * X-Wing key for the root (X25519 while it has none), else the node's
+   * X-Wing key. A node's X25519 public key is never used for new seals.
+   */
+  private sealTarget(parentKey: Uint8Array): Uint8Array {
+    if (this.isIdentityKey(parentKey)) return this.keys.kemSeed ? xwingPublicKey(this.keys.kemSeed) : x25519PublicKey(parentKey);
+    return nodeKEMPublic(parentKey);
+  }
+  private opener(parentKey: Uint8Array): Opener {
+    return this.isIdentityKey(parentKey) ? { x25519: parentKey, kem: this.keys.kemSeed ?? null } : nodeOpener(parentKey);
+  }
   private async signed(m: Manifest): Promise<Manifest> {
     m.signature = toBase64url(await this.keys.sign(canonicalManifest(m)));
     await this.verify(m);
@@ -159,7 +185,7 @@ export class DriveFiles {
       }
       throw new Error("none of the group's keys opens this share; ask for it to be re-issued");
     }
-    return openKey(this.keys.encryptionPrivateKey, payload(share.node_key!), context);
+    return openKeyWith(this.opener(this.keys.encryptionPrivateKey), payload(share.node_key!), context);
   }
   /** The caller's own key-bearing, trusted share on node. */
   private async myShare(node: string): Promise<Share | undefined> {
@@ -295,14 +321,14 @@ export class DriveFiles {
     if (share) {
       if (share.generation !== head.generation) throw new Error("the share predates a key rotation; ask for it to be re-issued");
       nodeKey = this.openShareKey(share, driveContext(this.client.drive, node, "node-key", share.generation));
-      if (toBase64url(x25519PublicKey(nodeKey)) !== share.node_public) throw new Error("share key does not match its node");
+      if (!nodePublicMatches(nodeKey, share.node_public)) throw new Error("share key does not match its node");
     } else {
       if (!info.folder && !this.owner) throw new Error("no share opens this node");
       const parent = info.folder ? await parentOf() : undefined;
       if (info.folder && parent?.manifest.node !== info.folder) throw new Error("parent mismatch");
       if (parent && parent.manifest.kind !== "folder") throw new Error("parent is not a folder");
       parentKey = parent?.nodeKey ?? this.keys.encryptionPrivateKey;
-      nodeKey = openKey(parentKey, payload(keyVersion.node_key!), this.context(keyVersion, "node-key"));
+      nodeKey = openKeyWith(this.opener(parentKey), payload(keyVersion.node_key!), this.context(keyVersion, "node-key"));
     }
     // A name is sealed to its parent: a shared node's own name is known only
     // to those who can open the parent.
@@ -378,13 +404,13 @@ export class DriveFiles {
       author: this.client.signer.identity, generation: 1, kind, mode: kind === "file" ? mode : "", folder: parent?.manifest.node ?? "",
       name_hash: "", count: 0, pages: [], signature: "" };
     const parentKey = parent?.nodeKey ?? this.keys.encryptionPrivateKey;
-    m.node_key = wire(sealKey(x25519PublicKey(parentKey), nodeKey, this.context(m, "node-key")));
+    m.node_key = wire(sealKey(this.sealTarget(parentKey), nodeKey, this.context(m, "node-key")));
     if (parent) {
       name = normalizeName(name);
-      m.name = wire(sealName(x25519PublicKey(parentKey), name, this.context(m, "name")));
+      m.name = wire(sealName(this.sealTarget(parentKey), name, this.context(m, "name")));
       m.name_hash = nameHash(parentKey, name);
     }
-    if (contentKey) m.content_key = wire(sealKey(x25519PublicKey(nodeKey), contentKey, this.context(m, "content-key")));
+    if (contentKey) m.content_key = wire(sealKey(nodeKEMPublic(nodeKey), contentKey, this.context(m, "content-key")));
     if ((kind === "folder" || mode === "append") && bytes.length) throw new Error("initial bytes require a replace file");
     const pages = contentKey ? await this.upload(m, contentKey, bytes) : [];
     await this.client.commit({ manifest: await this.signed(m), pages });
@@ -424,10 +450,10 @@ export class DriveFiles {
     const m: Manifest = { format: 1, drive: this.client.drive, node: id(), version: id(), parent: "", operation: "create",
       author: this.client.signer.identity, generation: 1, kind: "file", mode: "replace", folder: parent.manifest.node,
       name_hash: "", count: 0, pages: [], signature: "" };
-    m.node_key = wire(sealKey(x25519PublicKey(parent.nodeKey), nodeKey, this.context(m, "node-key")));
-    m.name = wire(sealName(x25519PublicKey(parent.nodeKey), name, this.context(m, "name")));
+    m.node_key = wire(sealKey(nodeKEMPublic(parent.nodeKey), nodeKey, this.context(m, "node-key")));
+    m.name = wire(sealName(nodeKEMPublic(parent.nodeKey), name, this.context(m, "name")));
     m.name_hash = nameHash(parent.nodeKey, name);
-    m.content_key = wire(sealKey(x25519PublicKey(nodeKey), contentKey, this.context(m, "content-key")));
+    m.content_key = wire(sealKey(nodeKEMPublic(nodeKey), contentKey, this.context(m, "content-key")));
     const refs: ChunkRef[] = [];
     for (let offset = 0; offset < source.size; offset += MAX_PLAINTEXT) {
       const end = Math.min(source.size, offset + MAX_PLAINTEXT);
@@ -508,15 +534,15 @@ export class DriveFiles {
       m.generation = old.manifest.generation + 1;
       const append = old.manifest.kind === "file" && old.manifest.mode === "append";
       const nodeKey = append ? old.nodeKey : randomBytes(32);
-      m.node_key = wire(sealKey(x25519PublicKey(parentKey), nodeKey, this.context(m, "node-key")));
+      m.node_key = wire(sealKey(this.sealTarget(parentKey), nodeKey, this.context(m, "node-key")));
       let contentKey = old.contentKey, pages: Awaited<ReturnType<DriveFiles["upload"]>> = [];
       if (old.manifest.kind === "file") {
         if (old.manifest.mode === "replace") {
           contentKey = randomBytes(32);
-          m.content_key = wire(sealKey(x25519PublicKey(nodeKey), contentKey, this.context(m, "content-key")));
+          m.content_key = wire(sealKey(nodeKEMPublic(nodeKey), contentKey, this.context(m, "content-key")));
           pages = await this.upload(m, contentKey, entry.bytes!);
         } else {
-          m.content_key = wire(sealKey(x25519PublicKey(nodeKey), contentKey!, this.context(m, "content-key")));
+          m.content_key = wire(sealKey(nodeKEMPublic(nodeKey), contentKey!, this.context(m, "content-key")));
         }
       }
       await this.client.commit({ manifest: await this.signed(m), pages });
@@ -560,9 +586,9 @@ export class DriveFiles {
       file.manifest = m; file.name = name; file.folder = parent.manifest.node;
       return;
     }
-    m.name = wire(sealName(x25519PublicKey(parent.nodeKey), name, this.context(m, "name")));
+    m.name = wire(sealName(nodeKEMPublic(parent.nodeKey), name, this.context(m, "name")));
     m.name_hash = nameHash(parent.nodeKey, name);
-    m.node_key = wire(sealKey(x25519PublicKey(parent.nodeKey), file.nodeKey, this.context(m, "node-key")));
+    m.node_key = wire(sealKey(nodeKEMPublic(parent.nodeKey), file.nodeKey, this.context(m, "node-key")));
     await this.client.commit({ manifest: await this.signed(m) });
     file.manifest = m; file.name = name; file.folder = parent.manifest.node;
   }
@@ -623,7 +649,7 @@ export class DriveFiles {
     let record: AppendRecord = { format: 1, drive: this.client.drive, node: file.manifest.node, author: this.client.signer.identity,
       generation: file.manifest.generation, sequence: cursor.sequence + 1, previous: cursor.previous, chunks: [], signature: "" };
     if (options.inline && plaintext.length <= MAX_INLINE_RECORD) {
-      record = sealRecordContent(record, x25519PublicKey(file.nodeKey), plaintext);
+      record = sealRecordContent(record, nodeKEMPublic(file.nodeKey), plaintext);
     } else {
       const blobs: Uint8Array[] = [];
       for (let offset = 0; offset < plaintext.length; offset += MAX_PLAINTEXT) {
@@ -684,15 +710,16 @@ export class DriveFiles {
       secret = linkSecret(fragment, derived.subarray(0, 32));
       verifier = derived.subarray(32);
     }
-    const share = await this.grant(file, "", link, role, expires, x25519PublicKey(secret), salt, verifier, options.caps, options.pow);
+    // The link secret opens like a node key: seal to its X-Wing key.
+    const share = await this.grant(file, "", link, role, expires, nodeKEMPublic(secret), salt, verifier, options.caps, options.pow);
     return { share, fragment };
   }
   private async grant(file: OpenFile, member: string, link: string, role: ShareRole, expires: string, recipient: Uint8Array, salt?: Uint8Array, verifier?: Uint8Array, caps: ShareCaps = {}, pow = 0): Promise<Share> {
     const share: Share = { format: 1, drive: this.client.drive, id: id(), node: file.manifest.node, ...(member ? { member } : { link }), role,
-      generation: file.manifest.generation, node_public: toBase64url(x25519PublicKey(file.nodeKey)), ...(expires ? { expires } : {}), caps, ...(pow ? { pow } : {}),
+      generation: file.manifest.generation, node_public: toBase64url(nodeKEMPublic(file.nodeKey)), ...(expires ? { expires } : {}), caps, ...(pow ? { pow } : {}),
       issuer: this.client.signer.identity, issued: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), signature: "" };
     if (keyBearing(role)) {
-      if (recipient.length !== 32) throw new Error("share recipient key must be 32 bytes");
+      if (recipient.length !== 32 && recipient.length !== 1216) throw new Error("share recipient key must be an X25519 or X-Wing public key");
       share.node_key = wire(sealKey(recipient, file.nodeKey, this.context(file.manifest, "node-key")));
     }
     if (salt && verifier) { share.kdf = SHARE_KDF; share.salt = toBase64url(salt); share.verifier_hash = verifierHash(verifier); }

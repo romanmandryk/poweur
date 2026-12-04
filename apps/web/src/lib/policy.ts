@@ -22,6 +22,8 @@ export interface InboxPolicy {
   trusted_auth_services?: string[];
   /** The email bridge allowed to deliver mail (EPIC-023); edited by the Email setting. */
   email?: { allow: boolean; bridge?: string };
+  /** Refuse anything not sealed post-quantum (seal v2, EPIC-032 E32-T13). */
+  require_pq?: boolean;
 }
 
 /** Plain language for each mode — the relay's rules, not a paraphrase. */

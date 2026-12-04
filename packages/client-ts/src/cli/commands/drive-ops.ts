@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { DriveFiles, DriveLog } from "../../drive/index.js";
+import { DriveFiles, DriveLog, shareKeyOf } from "../../drive/index.js";
 import { normalizeName } from "../../drive/names.js";
 import { keyBearing, type Share, type ShareRole } from "../../drive/share.js";
 import { fromBase64 } from "../../encoding.js";
@@ -46,10 +46,8 @@ export async function driveOpsCommand(argv: string[], streams: Streams): Promise
       const path = args.positional[1], member = args.positional[2];
       if (!path || !member) throw new UsageError(usage);
       const resolved = await resolveIdentity(member, nodeResolveOptions());
-      const published = resolved.document.encryption_public_key;
-      if (!published) throw new Error(`no encryption key for ${member}`);
-      const memberKey = fromBase64(published.replace(/^x25519:/, ""));
-      if (memberKey.length !== 32) throw new Error(`no encryption key for ${member}`);
+      // Their X-Wing key when they publish one (EPIC-032 T6).
+      const memberKey = shareKeyOf(resolved.document);
       const target = await files.resolve(path);
       const share = await files.shareWith(target, member, memberKey, role, expires);
       if (notify) await offerShare(client, drive.relay.relayUrl, target, share).catch(error => streams.stderr(`shared, but the offer was not sent: ${error}\n`));

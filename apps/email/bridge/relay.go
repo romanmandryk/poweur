@@ -33,6 +33,7 @@ type Relay struct {
 	priv     ed25519.PrivateKey
 	encPub   []byte
 	encPriv  []byte
+	kemSeed  []byte // X-Wing seed (PCP-0012), derived from the bridge seed
 	http     *http.Client
 	resolve  identity.ResolveOptions
 
@@ -41,8 +42,8 @@ type Relay struct {
 }
 
 type cachedKey struct {
-	key []byte
-	at  time.Time
+	keys identity.RecipientKeys
+	at   time.Time
 }
 
 // Envelope is a message on the wire.
@@ -67,6 +68,50 @@ func NewRelay(base, id string, priv ed25519.PrivateKey, encPub, encPriv []byte, 
 		base: strings.TrimRight(base, "/"), identity: id, priv: priv, encPub: encPub, encPriv: encPriv,
 		http: &http.Client{Timeout: 30 * time.Second}, resolve: resolve, cache: map[string]cachedKey{},
 	}
+}
+
+// WithKEMSeed gives the bridge its X-Wing key, so it opens v2 seals and can
+// publish its kem statement.
+func (r *Relay) WithKEMSeed(kemSeed []byte) *Relay {
+	r.kemSeed = kemSeed
+	return r
+}
+
+// KEMSeed is the bridge's X-Wing seed (nil when it has none).
+func (r *Relay) KEMSeed() []byte { return r.kemSeed }
+
+// EnsureKEMPublished publishes the bridge identity's kem statement unless its
+// home relay already serves it (PCP-0012 §3). Returns true when it published.
+func (r *Relay) EnsureKEMPublished(ctx context.Context) (bool, error) {
+	if len(r.kemSeed) == 0 {
+		return false, nil
+	}
+	kemPub, err := identity.XWingPublicKey(r.kemSeed)
+	if err != nil {
+		return false, err
+	}
+	var got struct {
+		IdentityDocument json.RawMessage `json:"identity_document"`
+	}
+	if err := r.do(ctx, http.MethodGet, "/identities/"+url.PathEscape(r.identity), nil, false, &got); err != nil {
+		return false, err
+	}
+	if len(got.IdentityDocument) > 0 {
+		if doc, err := identity.ParseDocument(got.IdentityDocument, false); err == nil {
+			if key, ok, _ := doc.VerifiedKEMKey(); ok && bytes.Equal(key, kemPub) {
+				return false, nil
+			}
+		}
+	}
+	st, err := identity.NewKEMStatement(r.identity, kemPub, time.Now(), r.priv)
+	if err != nil {
+		return false, err
+	}
+	body, _ := json.Marshal(st)
+	if err := r.do(ctx, http.MethodPut, "/identities/"+url.PathEscape(r.identity)+"/kem", body, false, nil); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // RelayError is a relay's refusal; Status tells permanent (4xx) from
@@ -148,26 +193,37 @@ func (r *Relay) do(ctx context.Context, method, path string, body []byte, signed
 
 // EncryptionKey resolves an identity's X25519 key (cached briefly).
 func (r *Relay) EncryptionKey(ctx context.Context, id string) ([]byte, error) {
+	keys, err := r.RecipientKeys(ctx, id)
+	return keys.X25519, err
+}
+
+// RecipientKeys resolves id's X25519 key and, when its document carries a
+// valid kem statement, its X-Wing key (PCP-0012): seals to it are v2.
+func (r *Relay) RecipientKeys(ctx context.Context, id string) (identity.RecipientKeys, error) {
 	id = strings.ToLower(id)
 	r.mu.Lock()
 	if c, ok := r.cache[id]; ok && time.Since(c.at) < 5*time.Minute {
 		r.mu.Unlock()
-		return c.key, nil
+		return c.keys, nil
 	}
 	r.mu.Unlock()
 	res, err := identity.Resolve(ctx, id, r.resolve)
 	if err != nil {
-		return nil, err
+		return identity.RecipientKeys{}, err
 	}
 	raw := strings.TrimPrefix(res.Document.EncryptionPublicKey, "x25519:")
 	key, err := decodeB64(raw)
 	if err != nil || len(key) != 32 {
-		return nil, fmt.Errorf("%s has no usable encryption key", id)
+		return identity.RecipientKeys{}, fmt.Errorf("%s has no usable encryption key", id)
+	}
+	keys := identity.RecipientKeys{X25519: key}
+	if kem, ok, err := res.Document.VerifiedKEMKey(); ok && err == nil {
+		keys.KEM = kem
 	}
 	r.mu.Lock()
-	r.cache[id] = cachedKey{key: key, at: time.Now()}
+	r.cache[id] = cachedKey{keys: keys, at: time.Now()}
 	r.mu.Unlock()
-	return key, nil
+	return keys, nil
 }
 
 func decodeB64(s string) ([]byte, error) {
@@ -182,11 +238,11 @@ func decodeB64(s string) ([]byte, error) {
 // Send encrypts plaintext to `to` and posts it as the bridge, through the
 // bridge's home relay (which delivers or forwards). It returns the message id.
 func (r *Relay) Send(ctx context.Context, to, msgType string, plaintext []byte, id string) (string, error) {
-	key, err := r.EncryptionKey(ctx, to)
+	keys, err := r.RecipientKeys(ctx, to)
 	if err != nil {
 		return "", err
 	}
-	sealed, err := identity.Seal(key, plaintext, identity.MessageSealDomain, nil)
+	alg, sealed, err := identity.SealFor(keys, plaintext, identity.MessageSealDomain, nil)
 	if err != nil {
 		return "", err
 	}
@@ -196,7 +252,7 @@ func (r *Relay) Send(ctx context.Context, to, msgType string, plaintext []byte, 
 	env := Envelope{
 		ID: id, Sender: r.identity, Recipient: strings.ToLower(to),
 		Timestamp: time.Now().UTC().Format(time.RFC3339), Payload: sealed.Ciphertext, Type: msgType,
-		Encryption: &identity.EnvelopeEncryption{Alg: identity.SealAlgorithm, EphemeralPublicKey: sealed.EphemeralPublicKey, Nonce: sealed.Nonce},
+		Encryption: &identity.EnvelopeEncryption{Alg: alg, EphemeralPublicKey: sealed.EphemeralPublicKey, Nonce: sealed.Nonce},
 	}
 	canonical := identity.CanonicalMessageEnvelope(env.Sender, env.Recipient, env.Timestamp, env.Payload, env.ID, "",
 		env.Type, env.ThreadID, env.ExpiresAt, env.Metadata, env.Encryption)
@@ -239,10 +295,10 @@ func (r *Relay) Consume(ctx context.Context, through string) error {
 
 // Open decrypts an envelope addressed to the bridge.
 func (r *Relay) Open(env Envelope) ([]byte, error) {
-	if env.Encryption == nil || env.Encryption.Alg != identity.SealAlgorithm {
+	if env.Encryption == nil || (env.Encryption.Alg != identity.SealAlgorithm && env.Encryption.Alg != identity.SealAlgorithmV2) {
 		return nil, errors.New("not an encrypted message")
 	}
-	return identity.OpenSeal(r.encPriv, identity.SealedPayload{
+	return identity.OpenSealAny(env.Encryption.Alg, r.encPriv, r.kemSeed, identity.SealedPayload{
 		Ciphertext: env.Payload, EphemeralPublicKey: env.Encryption.EphemeralPublicKey, Nonce: env.Encryption.Nonce,
 	}, identity.MessageSealDomain, nil)
 }

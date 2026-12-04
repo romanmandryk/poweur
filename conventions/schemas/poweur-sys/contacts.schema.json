@@ -51,6 +51,20 @@
           },
           "source": {
             "type": "string"
+          },
+          "pq": {
+            "type": "boolean",
+            "description": "PCP-0012 §4: a valid kem statement was seen for this contact; only the user clears it"
+          },
+          "pinned_kem_key": {
+            "type": "string",
+            "pattern": "^sha256:[A-Za-z0-9_-]{43}$",
+            "description": "PCP-0012 §4: sha256 of the pinned X-Wing key (the poweur-kemhash value)"
+          },
+          "pinned_pq_sig_key": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "Reserved for the post-quantum signing key (EPIC-032 T11)"
           }
         },
         "additionalProperties": false

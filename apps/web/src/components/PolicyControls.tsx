@@ -33,6 +33,7 @@ interface PolicyState {
   readReceipts: boolean;
   disabledFor: string;
   trustedAuth: string;
+  requirePQ: boolean;
   /** Carried through untouched: the Email setting owns it. */
   email?: InboxPolicy["email"];
 }
@@ -48,6 +49,7 @@ function initialState(policy: InboxPolicy): PolicyState {
     readReceipts: policy.read_receipts?.enabled !== false,
     disabledFor: (policy.read_receipts?.disabled_for ?? []).join(", "),
     trustedAuth: (policy.trusted_auth_services ?? []).join(", "),
+    requirePQ: policy.require_pq === true,
     ...(policy.email ? { email: policy.email } : {}),
   };
 }
@@ -71,6 +73,7 @@ export function toPolicyDocument(state: PolicyState): InboxPolicy {
   const trusted = [...new Set(state.trustedAuth.split(/[\s,]+/).map((value) => value.trim().toLowerCase()).filter(Boolean))];
   if (trusted.length) document.trusted_auth_services = trusted;
   if (state.email) document.email = state.email;
+  if (state.requirePQ) document.require_pq = true;
   return document;
 }
 
@@ -270,6 +273,15 @@ export function PolicyControls({
           onChange={(event) => update({ disabledFor: event.currentTarget.value })}
         />
       </FormGroup>
+
+      <SectionLabel className="px-0">Post-quantum encryption</SectionLabel>
+      <CheckRow
+        id="policy-require-pq"
+        checked={state.requirePQ}
+        onCheckedChange={(requirePQ) => update({ requirePQ })}
+        label="Only accept post-quantum encrypted messages"
+        detail="Your relay turns away messages from older apps that cannot encrypt against future quantum computers. Their senders see an error and you never receive those messages. Anonymous messages are covered too."
+      />
 
       <SectionLabel className="px-0">Sign-in services</SectionLabel>
       <FormGroup>

@@ -90,6 +90,19 @@ export function afterUnlock() {
   for (const hook of unlockHooks) hook();
 }
 
+/**
+ * PCP-0012: an identity created before post-quantum keys publishes its
+ * X-Wing statement the first time it unlocks. Best effort and quiet: senders
+ * fall back to classical sealing until it lands, and the next unlock retries.
+ */
+onUnlocked(() => {
+  const identity = useSession.getState().identity;
+  if (!identity) return;
+  void import("../lib/client.js")
+    .then(({ clientFor }) => clientFor(identity)?.ensureKEMPublished())
+    .catch((error: unknown) => console.warn("post-quantum key not published:", error));
+});
+
 const teardowns = new Set<() => void>();
 
 /**

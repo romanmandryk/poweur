@@ -11,7 +11,7 @@
  * Trust rule: show a message as email only when its type is `email.*` **and**
  * its sender is the bridge the user's own policy names (`trustsEmailBridge`).
  */
-import { openWithDomain, parseEd25519PublicKey, sealWithDomain, sha256Bytes, verifyCanonical, type SealedPayload } from "./crypto/index.js";
+import { ENCRYPTION_ALG, openWithDecryptor, parseEd25519PublicKey, sealFor, sha256Bytes, verifyCanonical, type RecipientKeys, type SealedPayload } from "./crypto/index.js";
 import type { Decryptor, Signer } from "./crypto/keys.js";
 import { fromBase64, rfc3339, utf8 } from "./encoding.js";
 import { PoweurError } from "./errors.js";
@@ -402,6 +402,8 @@ export function hex(bytes: Uint8Array): string {
 }
 
 interface WireSealed {
+  /** Absent for v1; `xwing-chacha20-poly1305` for v2 (PCP-0012). */
+  alg?: string;
   ciphertext: string;
   ephemeral_public_key: string;
   nonce: string;
@@ -419,17 +421,23 @@ export async function openEmailBlob(
   if (!response.ok) throw new PoweurError("relay_error", `blob fetch failed: HTTP ${response.status}`, { status: response.status });
   const wire = (await response.json()) as WireSealed;
   const sealed: SealedPayload = { ciphertext: wire.ciphertext, ephemeralPublicKey: wire.ephemeral_public_key, nonce: wire.nonce };
-  const plain = openWithDomain(await decryptor.privateKeyBytes(), sealed, EMAIL_BLOB_SEAL_DOMAIN, emailBlobContext(ref.id));
+  const plain = await openWithDecryptor(decryptor, wire.alg ?? ENCRYPTION_ALG, sealed, EMAIL_BLOB_SEAL_DOMAIN, emailBlobContext(ref.id));
   if (ref.sha256 && hex(sha256Bytes(plain)) !== ref.sha256.toLowerCase()) {
     throw new PoweurError("invalid_signature", "blob does not match its hash");
   }
   return plain;
 }
 
-/** Seal outbound attachment bytes to the bridge's encryption key. */
-export function sealEmailUpload(bridgeEncryptionKey: Uint8Array | string, bytes: Uint8Array, uploadId: string): string {
-  const sealed = sealWithDomain(bridgeEncryptionKey, bytes, EMAIL_UPLOAD_SEAL_DOMAIN, emailBlobContext(uploadId));
-  return JSON.stringify({ ciphertext: sealed.ciphertext, ephemeral_public_key: sealed.ephemeralPublicKey, nonce: sealed.nonce });
+/**
+ * Seal outbound attachment bytes to the bridge: seal v2 when the bridge
+ * publishes an X-Wing key (pass `{ x25519, kem }`), v1 otherwise. A bare key
+ * is the X25519 key, as before.
+ */
+export function sealEmailUpload(bridgeKeys: RecipientKeys | Uint8Array | string, bytes: Uint8Array, uploadId: string): string {
+  const keys: RecipientKeys = typeof bridgeKeys === "string" || bridgeKeys instanceof Uint8Array ? { x25519: bridgeKeys } : bridgeKeys;
+  const { alg, payload } = sealFor(keys, bytes, EMAIL_UPLOAD_SEAL_DOMAIN, emailBlobContext(uploadId));
+  const wire: WireSealed = { ciphertext: payload.ciphertext, ephemeral_public_key: payload.ephemeralPublicKey, nonce: payload.nonce };
+  return JSON.stringify(alg === ENCRYPTION_ALG ? wire : { alg, ...wire });
 }
 
 /** Base64 (standard alphabet) of bytes, for inline attachment data. */

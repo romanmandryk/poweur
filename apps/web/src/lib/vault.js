@@ -23,7 +23,7 @@ import {
   crypto as sdkCrypto,
 } from "@poweur/client";
 
-const { newSeed, deriveSigningKey, deriveEncryptionKey } = sdkCrypto;
+const { newSeed, deriveSigningKey, deriveEncryptionKey, deriveKEMKey, xwingPublicKey, formatXWingPublicKey } = sdkCrypto;
 
 const enc = new TextEncoder();
 
@@ -106,12 +106,25 @@ export function jwksFromKeyBytes({ signingPrivateKey, signingPublicKey, encrypti
  * The inverse of `jwksFromKeyBytes`. Both directions clamp identically
  * (WebCrypto and @noble follow RFC 7748), which `test/vault.test.js` pins.
  */
-export function keyBytesFromJwks(identity, signingJWK, encJWK) {
+export function keyBytesFromJwks(identity, signingJWK, encJWK, seed) {
+  const kemSeed = kemSeedFromVault({ seed });
   return {
     identity,
     signingPrivateKey: fromBase64url(signingJWK.d),
     ...(encJWK ? { encryptionPrivateKey: fromBase64url(encJWK.d) } : {}),
+    ...(kemSeed ? { kemSeed } : {}),
   };
+}
+
+/**
+ * The X-Wing seed (PCP-0012) an unlocked payload carries: an explicit
+ * `kemSeed`, else derived from the master seed (`poweur/v1/kem`). Identities
+ * without either have no post-quantum key until they move onto a seed.
+ */
+export function kemSeedFromVault({ seed, kemSeed } = {}) {
+  if (kemSeed) return fromBase64url(kemSeed);
+  if (seed) return deriveKEMKey(fromBase64url(seed)).seed;
+  return null;
 }
 
 /** The bare base64url public key a JWK carries (its `x` parameter). */
@@ -163,14 +176,25 @@ export class WebCryptoSigner {
  */
 export class JwkDecryptor {
   #jwk;
+  #kemSeed = null;
 
-  constructor(encJWK) {
+  /** `kemSeed`: the X-Wing seed bytes (PCP-0012), when the identity has one. */
+  constructor(encJWK, kemSeed = null) {
     this.encryptionPublicKey = `x25519:${publicKeyFromJwk(encJWK)}`;
     this.#jwk = encJWK;
+    if (kemSeed) {
+      this.#kemSeed = kemSeed;
+      this.kemPublicKey = formatXWingPublicKey(xwingPublicKey(kemSeed));
+    }
   }
 
   async privateKeyBytes() {
     return fromBase64url(this.#jwk.d);
+  }
+
+  async kemSeedBytes() {
+    if (!this.#kemSeed) throw new Error("this identity has no post-quantum key");
+    return this.#kemSeed;
   }
 }
 

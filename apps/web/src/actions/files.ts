@@ -1,10 +1,11 @@
 /** User actions behind the storage-v2 Files destination (E20-T10). */
-import { fromBase64, toBase64url } from "@poweur/client";
+import { toBase64url } from "@poweur/client";
 import {
   OFFER_FORMAT,
   acceptOffer,
   keyBearing,
   shareHash,
+  shareKeyOf,
   validateShareOffer,
   type DriveFiles,
   type Mount,
@@ -285,10 +286,8 @@ export async function acceptBrowserOffer(identity: string, offer: ShareOffer): P
 export async function shareBrowserFile(identity: string, file: OpenFile, member: string, role: ShareRole, expires = ""): Promise<{ share: Share; notified: boolean; reason?: string }> {
   const target = member.trim().toLowerCase();
   const resolved = await lookup(target, relayUrlFor(identity));
-  const published = resolved.document.encryption_public_key;
-  if (!published) throw new Error(`${target} has no published encryption key`);
-  const key = fromBase64(published.replace(/^x25519:/, ""));
-  if (key.length !== 32) throw new Error(`${target} has no valid encryption key`);
+  // Their X-Wing key when they publish one (EPIC-032 T6).
+  const key = shareKeyOf(resolved.document);
 
   const { drive, files } = await openBrowserDrive(identity);
   const share = await files.shareWith(file, target, key, role, expires);

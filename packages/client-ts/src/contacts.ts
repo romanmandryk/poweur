@@ -8,10 +8,11 @@
  * known-hosts model.
  */
 
-import { decryptMessage, parseEd25519PublicKey } from "./crypto/index.js";
+import { decryptMessage, decryptionKeysOf, parseEd25519PublicKey } from "./crypto/index.js";
 import type { Decryptor, Signer } from "./crypto/keys.js";
 import { rfc3339, stripKeyPrefix, toBase64url, withEd25519Prefix } from "./encoding.js";
 import { PoweurError } from "./errors.js";
+import { checkContactPQ, kemKeyOf } from "./kem.js";
 import type { SystemFiles } from "./systemfiles.js";
 import type { RelayClient } from "./http.js";
 import { resolveIdentity, type ResolveOptions } from "./resolve.js";
@@ -85,6 +86,21 @@ export interface PinCheckResult {
   status: "ok" | "unpinned" | "rotated" | "mismatch";
   pinnedKey?: string;
   resolvedKey?: string;
+}
+
+/**
+ * What the post-quantum pin rule (PCP-0012 §4, EPIC-032 E32-T13) said about a
+ * contact, after storing any change:
+ * - `unchanged` / `first_seen` / `key_changed`: fine to send; `postQuantum`
+ *   says whether the message will be sealed post-quantum.
+ * - `downgrade`: the contact was post-quantum and its document no longer
+ *   advertises a key. Nothing stored; send only after the user agrees, by
+ *   calling again with `acceptDowngrade`, which answers `cleared`.
+ * - `not_contact`: no entry to pin.
+ */
+export interface PQPinResult {
+  status: "unchanged" | "first_seen" | "key_changed" | "downgrade" | "cleared" | "not_contact";
+  postQuantum: boolean;
 }
 
 export class Contacts {
@@ -218,6 +234,29 @@ export class Contacts {
     };
   }
 
+  /** Apply the post-quantum pin rule to a contact before sending to it. */
+  async checkPQPin(recipient: string, options: { acceptDowngrade?: boolean } = {}): Promise<PQPinResult> {
+    const { document } = await resolveIdentity(
+      recipient,
+      this.#maxStaleMs > 0 ? { ...this.#resolve, maxStaleMs: this.#maxStaleMs } : this.#resolve,
+    );
+    const kem = kemKeyOf(document);
+    const file = await this.load().catch(() => null);
+    const contact = file ? findContact(file, recipient) : undefined;
+    if (!file || !contact) return { status: "not_contact", postQuantum: kem !== null };
+    try {
+      const { contact: updated, change } = checkContactPQ(contact, kem);
+      if (change !== "unchanged") await this.save(upsertContact(file, updated));
+      return { status: change, postQuantum: kem !== null };
+    } catch (error) {
+      if (!(error instanceof PoweurError) || error.code !== "pq_downgrade") throw error;
+      if (!options.acceptDowngrade) return { status: "downgrade", postQuantum: false };
+      const { pinned_kem_key: _dropped, ...rest } = contact;
+      await this.save(upsertContact(file, { ...rest, pq: false }));
+      return { status: "cleared", postQuantum: false };
+    }
+  }
+
   /** Move a contact's pin to a new key (after a rotation, or on instruction). */
   async repin(identity: string, newKey: string): Promise<void> {
     const file = await this.load();
@@ -257,7 +296,7 @@ export async function fetchRequests(
   });
   const requests = response.requests ?? [];
   if (!decryptor) return requests;
-  const key = await decryptor.privateKeyBytes();
+  const key = await decryptionKeysOf(decryptor);
   return requests.map((entry) => {
     if (!entry.encryption) return { ...entry, plaintext: null };
     try {

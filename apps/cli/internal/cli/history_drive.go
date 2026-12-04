@@ -23,7 +23,7 @@ func (h *historyStore) drive() *driveclient.Files {
 		h.files = &driveclient.Files{Client: &driveclient.Client{
 			Relay: h.relayURL, Identity: h.identity, Key: h.priv,
 			Cache: driveclient.FileCache{Dir: filepath.Join(home, ".poweur", "cache", "drive-chunks")},
-		}, EncryptionKey: h.encPriv}
+		}, EncryptionKey: h.encPriv, KEMSeed: h.kemSeed}
 	}
 	return h.files
 }

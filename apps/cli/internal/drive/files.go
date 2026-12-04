@@ -1,6 +1,7 @@
 package drive
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdh"
 	"crypto/ed25519"
@@ -8,6 +9,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	idpkg "github.com/poweur/identity"
 	"io"
 	"net/url"
 	"strings"
@@ -25,7 +27,11 @@ type Files struct {
 	// for a link holder the link secret. The owner opens the root with it; a
 	// member opens the nodes shared with them.
 	EncryptionKey []byte
-	Authors       func(author string) (ed25519.PublicKey, error)
+	// KEMSeed is the identity's X-Wing seed (PCP-0012). With it the root and
+	// shares to this identity are sealed and opened post-quantum. Nil for
+	// link holders, whose link secret opens like a node key.
+	KEMSeed []byte
+	Authors func(author string) (ed25519.PublicKey, error)
 	// GroupMembers resolves a group identity's roster, so versions written
 	// by a group's members can be verified. Nil fails such versions closed.
 	GroupMembers func(ctx context.Context, group string) ([]string, error)
@@ -79,6 +85,45 @@ func public(key []byte) ([]byte, error) {
 	}
 	return k.PublicKey().Bytes(), nil
 }
+
+// sealTarget is the key a child of parentKey is sealed to (EPIC-032 T6):
+// the identity's X-Wing key for the root (its X25519 key while it has none),
+// else the node's X-Wing key. A node's X25519 public key is never used for
+// new seals: published, it would hand a quantum attacker the node key.
+func (f *Files) sealTarget(parentKey []byte) ([]byte, error) {
+	if f.isIdentityKey(parentKey) {
+		if len(f.KEMSeed) == idpkg.XWingSeedSize {
+			return idpkg.XWingPublicKey(f.KEMSeed)
+		}
+		return public(parentKey)
+	}
+	return protocol.NodeKEMPublic(parentKey)
+}
+
+// opener opens what is sealed to parentKey.
+func (f *Files) opener(parentKey []byte) protocol.Opener {
+	if f.isIdentityKey(parentKey) {
+		return protocol.Opener{X25519: f.EncryptionKey, KEM: f.KEMSeed}
+	}
+	return protocol.NodeOpener(parentKey)
+}
+
+// isIdentityKey: parentKey is the caller identity's own key (not a link
+// secret, which opens like a node key).
+func (f *Files) isIdentityKey(key []byte) bool {
+	return f.Client.LinkID == "" && bytes.Equal(key, f.EncryptionKey)
+}
+
+// nodePublicMatches checks a share's node_public against its node key: the
+// X-Wing key of current shares or the X25519 key of older ones.
+func nodePublicMatches(nodeKey []byte, nodePublic string) bool {
+	if pq, err := protocol.NodeKEMPublic(nodeKey); err == nil && base64.RawURLEncoding.EncodeToString(pq) == nodePublic {
+		return true
+	}
+	pub, err := public(nodeKey)
+	return err == nil && base64.RawURLEncoding.EncodeToString(pub) == nodePublic
+}
+
 func contextFor(m protocol.Manifest, purpose string) []byte {
 	b, _ := m.EnvelopeContext(purpose)
 	return b
@@ -262,7 +307,7 @@ func (f *Files) openShareKey(s protocol.Share, context []byte) ([]byte, error) {
 		}
 		return nil, errors.New("none of the group's keys opens this share; ask for it to be re-issued")
 	}
-	return protocol.OpenKey(f.EncryptionKey, *s.NodeKey, context)
+	return protocol.OpenKeyWith(f.opener(f.EncryptionKey), *s.NodeKey, context)
 }
 
 // myShare finds the caller's own key-bearing share on node.
@@ -494,7 +539,7 @@ func (f *Files) decrypt(ctx context.Context, info Node, head protocol.Manifest, 
 			if key, err = f.openShareKey(*share, ctxBytes); err != nil {
 				return nil, err
 			}
-			if pub, err := public(key); err != nil || base64.RawURLEncoding.EncodeToString(pub) != share.NodePublic {
+			if !nodePublicMatches(key, share.NodePublic) {
 				return nil, errors.New("share key does not match its node")
 			}
 		}
@@ -513,7 +558,7 @@ func (f *Files) decrypt(ctx context.Context, info Node, head protocol.Manifest, 
 		} else if !f.owner() {
 			return nil, errors.New("no share opens this node")
 		}
-		if key, err = protocol.OpenKey(parentKey, *keyVersion.NodeKey, contextFor(*keyVersion, protocol.PurposeNodeKey)); err != nil {
+		if key, err = protocol.OpenKeyWith(f.opener(parentKey), *keyVersion.NodeKey, contextFor(*keyVersion, protocol.PurposeNodeKey)); err != nil {
 			return nil, err
 		}
 	}
@@ -746,7 +791,7 @@ func (f *Files) create(ctx context.Context, parent *File, name, kind, mode strin
 		m.Folder = parent.Manifest.Node
 		result.Folder = parent.Manifest.Node
 	}
-	pub, err := public(parentKey)
+	pub, err := f.sealTarget(parentKey)
 	if err != nil {
 		return nil, err
 	}
@@ -776,7 +821,7 @@ func (f *Files) create(ctx context.Context, parent *File, name, kind, mode strin
 		if _, err = rand.Read(result.ContentKey); err != nil {
 			return nil, err
 		}
-		nodePub, _ := public(key)
+		nodePub, _ := protocol.NodeKEMPublic(key)
 		sealed, err := protocol.SealKey(nodePub, result.ContentKey, contextFor(*m, protocol.PurposeContentKey))
 		if err != nil {
 			return nil, err
@@ -1029,7 +1074,7 @@ func (f *Files) Move(ctx context.Context, file, parent *File, name string) error
 		file.Manifest, file.Name, file.Folder = m, name, parent.Manifest.Node
 		return nil
 	}
-	pub, err := public(parent.NodeKey)
+	pub, err := protocol.NodeKEMPublic(parent.NodeKey)
 	if err != nil {
 		return err
 	}

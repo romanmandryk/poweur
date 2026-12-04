@@ -113,6 +113,16 @@ export interface IdentityDocument {
   moved_to?: string;
   updated_at: string;
   signature?: string;
+  /** Post-quantum (X-Wing) key statement, PCP-0012. Outside the canonical bytes. */
+  kem?: KEMStatement;
+}
+
+/** PCP-0012 §3: an identity's X-Wing key, signed by its document key. */
+export interface KEMStatement {
+  alg: string;
+  public_key: string;
+  created_at: string;
+  signature: string;
 }
 
 /** `stale`: a stored document, returned because the identity could not be fetched. */
@@ -318,6 +328,12 @@ export interface Contact {
   tags?: string[];
   added_at?: string;
   source?: string;
+  /** Set the first time a valid kem statement is seen (PCP-0012 §4); only the user clears it. */
+  pq?: boolean;
+  /** "sha256:<base64url>" of the contact's X-Wing key. */
+  pinned_kem_key?: string;
+  /** Reserved for the hybrid identity key (E32-T11). */
+  pinned_pq_sig_key?: string;
 }
 
 export interface ContactsFile {
@@ -440,6 +456,11 @@ export interface InboxPolicy {
   trusted_auth_services?: string[];
   /** The email bridge whose `email.*` messages are admitted (EPIC-023). */
   email?: { allow: boolean; bridge?: string };
+  /**
+   * Refuse envelopes not sealed with seal v2 (PCP-0012 §4): the relay answers
+   * `422 pq_required`.
+   */
+  require_pq?: boolean;
 }
 
 /** System message types the relay routes on (EPIC-007). */

@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/poweur/cli/internal/config"
-	cryptoe2e "github.com/poweur/cli/internal/crypto"
 	"github.com/poweur/cli/internal/identity"
 	idpkg "github.com/poweur/identity"
 	"rsc.io/qr"
@@ -60,6 +59,9 @@ type newDevicePairing struct {
 	Commitment  string `json:"commitment"`
 	ExpiresAt   string `json:"expires_at"`
 	Revealed    bool   `json:"revealed,omitempty"`
+	// PostQuantum: the ephemeral key is X-Wing and PrivateKey its seed
+	// (PCP-0012 §6). Pairings saved by older builds hold an X25519 key.
+	PostQuantum bool `json:"post_quantum,omitempty"`
 	// Label is what the user called this machine at `key enroll --label`.
 	// Kept so `key claim` (a later command) can still name the device.
 	Label string `json:"label,omitempty"`
@@ -235,17 +237,19 @@ func runKeyEnroll(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "--relay is required (this machine has no configuration yet)")
 		return 1
 	}
-	ephPub, ephPriv, err := cryptoe2e.GenerateX25519Keypair()
+	// An X-Wing key: the seed must not cross under X25519 alone (PCP-0012 §6).
+	ephPub, ephSeed, err := idpkg.GenerateXWingKeypair()
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
 	p := newDevicePairing{
-		Identity:   identityValue,
-		Label:      strings.TrimSpace(*label),
-		Relay:      strings.TrimRight(*relayURL, "/"),
-		PublicKey:  base64.RawURLEncoding.EncodeToString(ephPub),
-		PrivateKey: base64.RawURLEncoding.EncodeToString(ephPriv),
+		Identity:    identityValue,
+		Label:       strings.TrimSpace(*label),
+		Relay:       strings.TrimRight(*relayURL, "/"),
+		PublicKey:   base64.RawURLEncoding.EncodeToString(ephPub),
+		PrivateKey:  base64.RawURLEncoding.EncodeToString(ephSeed),
+		PostQuantum: true,
 	}
 	if p.CommitNonce, err = randB64(32); err != nil {
 		fmt.Fprintln(stderr, err)
@@ -328,7 +332,7 @@ func stepNewDevice(p *newDevicePairing) (status, sas string, seed []byte, err er
 		if err != nil {
 			return "", "", nil, err
 		}
-		seed, err := openSealedSeed(poll.Sealed, priv)
+		seed, err := idpkg.OpenPairingSeed(poll.Sealed, p.Commitment, priv, p.PostQuantum || idpkg.PairingKeyIsPostQuantum(p.PublicKey))
 		return "", "", seed, err
 	}
 	// The approver has contributed its nonce: only now reveal the key.
@@ -478,29 +482,6 @@ func runKeyClaim(args []string, stdout, stderr io.Writer) int {
 	return writeOutput(stdout, *jsonOut, out, status+"\n")
 }
 
-func openSealedSeed(sealed string, ephPriv []byte) ([]byte, error) {
-	var payload struct {
-		Ciphertext         string `json:"ciphertext"`
-		EphemeralPublicKey string `json:"ephemeralPublicKey"`
-		Nonce              string `json:"nonce"`
-	}
-	if err := json.Unmarshal([]byte(sealed), &payload); err != nil {
-		return nil, fmt.Errorf("sealed payload is not valid JSON: %w", err)
-	}
-	seed, err := cryptoe2e.Decrypt(ephPriv, cryptoe2e.EncryptedPayload{
-		Ciphertext:         payload.Ciphertext,
-		EphemeralPublicKey: payload.EphemeralPublicKey,
-		Nonce:              payload.Nonce,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("could not open the sealed seed: %w", err)
-	}
-	if len(seed) != identity.SeedLen {
-		return nil, fmt.Errorf("expected a %d-byte seed, got %d", identity.SeedLen, len(seed))
-	}
-	return seed, nil
-}
-
 var errPairingMismatch = errors.New("pairing mismatch")
 
 // approverSeed is the master seed to seal to the new device: --seed when given,
@@ -543,8 +524,9 @@ func runKeyApprove(args []string, stdout, stderr io.Writer) int {
 	seedFlag := fs.String("seed", "", "master seed (base64url or mnemonic); default: the seed stored on this device")
 	expectSAS := fs.String("sas", "", "the six digits the new device shows (typed code only)")
 	noWait := fs.Bool("no-wait", false, "return at once if the new device has not answered yet")
+	allowClassical := fs.Bool("allow-classical", false, "send the seed to an older device that only supports classical (non-post-quantum) pairing")
 	jsonOut := fs.Bool("json", false, "output json")
-	if err := fs.Parse(normalizeArgs(args, map[string]bool{"--json": true, "--no-wait": true})); err != nil {
+	if err := fs.Parse(normalizeArgs(args, map[string]bool{"--json": true, "--no-wait": true, "--allow-classical": true})); err != nil {
 		return 1
 	}
 	if fs.NArg() < 1 {
@@ -675,25 +657,17 @@ func runKeyApprove(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	ephemeral, err := base64.RawURLEncoding.DecodeString(pending.EphemeralPublicKey)
+	sealedJSON, err := idpkg.SealPairingSeed(pending.EphemeralPublicKey, st.Commitment, seed, *allowClassical)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	sealed, err := cryptoe2e.Encrypt(ephemeral, seed)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	sealedJSON, err := json.Marshal(map[string]string{
-		"ciphertext": sealed.Ciphertext, "ephemeralPublicKey": sealed.EphemeralPublicKey, "nonce": sealed.Nonce,
-	})
-	if err != nil {
-		fmt.Fprintln(stderr, err)
+		if errors.Is(err, idpkg.ErrClassicalPairing) {
+			fmt.Fprintln(stderr, "not approved: "+err.Error()+" (--allow-classical)")
+		} else {
+			fmt.Fprintln(stderr, err)
+		}
 		return 1
 	}
 	body := sign("enroll-deliver")
-	body["sealed"] = string(sealedJSON)
+	body["sealed"] = sealedJSON
 	if _, err := enrollHTTP(context.Background(), http.MethodPost, base+"/deliver", "", body, nil); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

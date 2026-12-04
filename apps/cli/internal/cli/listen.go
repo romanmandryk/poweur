@@ -442,7 +442,7 @@ func renderInboxPayload(payload []byte, r inboxRender, stdout, stderr io.Writer)
 		return false
 	}
 
-	encPriv, _ := identity.LoadEncryptionPrivateKey(identity.EncryptionKeyPath(cfg.KeysDir, identityValue))
+	keys := loadDecryptKeys(cfg.KeysDir, identityValue)
 	readPolicy, readPolicyOK := loadInboxPolicyForReceipts(context.Background(), cfg, identityValue, identityPriv)
 	// Email is on by default through the relay's bridge (no email block).
 	emailDefault := ""
@@ -461,10 +461,10 @@ func renderInboxPayload(payload []byte, r inboxRender, stdout, stderr io.Writer)
 		display := msg.Payload
 		decrypted := false
 		if msg.Encryption != nil && msg.Encryption.Alg != "" {
-			if encPriv == nil {
+			if !keys.CanOpen(msg.Encryption.Alg) {
 				display = "[encrypted: no local encryption key]"
 			} else {
-				plaintext, err := cryptoe2e.Decrypt(encPriv, cryptoe2e.EncryptedPayload{
+				plaintext, err := cryptoe2e.DecryptAny(keys, msg.Encryption.Alg, cryptoe2e.EncryptedPayload{
 					Ciphertext:         msg.Payload,
 					EphemeralPublicKey: msg.Encryption.EphemeralPublicKey,
 					Nonce:              msg.Encryption.Nonce,

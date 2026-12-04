@@ -4,7 +4,7 @@
  * (E21-T8) builds on the same actions.
  */
 import { markRead } from "@poweur/client";
-import { confirmKeyChange } from "../components/KeyMismatchDialog";
+import { confirmKeyChange, confirmPQDowngrade } from "../components/KeyMismatchDialog";
 import { contactFor, contactRequestMarkKey } from "../state/badges";
 import { useData, type Contact, type DataFields } from "../state/data";
 import { useSession } from "../state/session";
@@ -58,6 +58,7 @@ async function readContacts({ force = false } = {}) {
       petname: entry.petname ?? null,
       state: entry.state ?? "accepted",
       pinnedKey: entry.pinned_key ?? null,
+      pq: entry.pq === true,
     }));
     const syncedAt = Date.now();
     setContacts({ list, loaded: true, saved: false, syncedAt });
@@ -278,6 +279,33 @@ export async function setPetname(identity: string, petname: string) {
  * not the security boundary.
  */
 export async function checkPinBeforeSend(client: any, recipient: string): Promise<boolean> {
+  if (!(await checkSigningPin(client, recipient))) return false;
+  return checkPQPin(client, recipient);
+}
+
+/**
+ * The post-quantum pin rule (PCP-0012 §4, EPIC-032 E32-T13): a contact first
+ * seen with a post-quantum key is pinned; one that drops it asks the user.
+ * Fails open on errors, like the signing pin.
+ */
+async function checkPQPin(client: any, recipient: string): Promise<boolean> {
+  let contacts: any;
+  let result: any;
+  try {
+    contacts = await client.contacts();
+    result = await contacts.checkPQPin(recipient);
+  } catch {
+    return true;
+  }
+  if (result.status === "first_seen" || result.status === "key_changed") await refreshContacts();
+  if (result.status !== "downgrade") return true;
+  if (!(await confirmPQDowngrade(recipient))) return false;
+  await contacts.checkPQPin(recipient, { acceptDowngrade: true }).catch(() => {});
+  await refreshContacts();
+  return true;
+}
+
+async function checkSigningPin(client: any, recipient: string): Promise<boolean> {
   let contacts: any;
   let pin: any;
   try {

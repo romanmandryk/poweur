@@ -92,7 +92,7 @@ func (in *Inbound) Deliver(ctx context.Context, raw []byte, parsed Parsed, envel
 		in.metrics.Inc("email_inbound_total", "result", "duplicate")
 		return nil
 	}
-	encKey, err := in.relay.EncryptionKey(ctx, r.Identity)
+	encKey, err := in.relay.RecipientKeys(ctx, r.Identity)
 	if err != nil {
 		in.log.Warn("inbound: no encryption key", "err", err)
 		return errTempFail
@@ -190,7 +190,7 @@ func sha256Short(s string) []byte {
 // fit builds the payload within the envelope budget: small attachments
 // inline, larger ones (and the original message) as blobs sealed to the
 // recipient, and text/HTML shortened only when nothing else is left to move.
-func (in *Inbound) fit(ctx context.Context, msg identity.EmailMessage, atts []ParsedAttachment, raw []byte, recipient string, encKey []byte) ([]byte, error) {
+func (in *Inbound) fit(ctx context.Context, msg identity.EmailMessage, atts []ParsedAttachment, raw []byte, recipient string, encKey identity.RecipientKeys) ([]byte, error) {
 	msg.Attachments = nil
 	if in.blobs.Enabled() {
 		ref, err := in.blobs.Put(ctx, recipient, encKey, raw)

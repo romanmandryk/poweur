@@ -1,6 +1,7 @@
 /** Anonymous, create-only uploads through a storage-v2 file-request link. */
 import { fromBase64, randomBytes, toBase64url } from "../encoding.js";
-import { generateSigningKeypair, x25519PublicKey, type SealedPayload } from "../crypto/index.js";
+import { generateSigningKeypair, type SealedPayload } from "../crypto/index.js";
+import { nodeKEMPublic } from "./pq.js";
 import { LocalSigner } from "../crypto/keys.js";
 import { RelayClient } from "../http.js";
 import { solvePow } from "../pow.js";
@@ -50,7 +51,7 @@ export class OpenedFileRequest {
     const folderPublic = fromBase64(this.share.node_public);
     manifest.name = wire(sealName(folderPublic, name, driveContext(manifest.drive, node, "name", 1)));
     manifest.node_key = wire(sealKey(folderPublic, nodeKey, driveContext(manifest.drive, node, "node-key", 1)));
-    manifest.content_key = wire(sealKey(x25519PublicKey(nodeKey), contentKey, driveContext(manifest.drive, node, "content-key", 1)));
+    manifest.content_key = wire(sealKey(nodeKEMPublic(nodeKey), contentKey, driveContext(manifest.drive, node, "content-key", 1)));
 
     const encrypted: Uint8Array[] = [];
     for (let offset = 0; offset < bytes.length; offset += MAX_PLAINTEXT) {

@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -341,8 +342,7 @@ func runRequests(args []string, stdout, stderr io.Writer) int {
 
 	// Show what the stranger actually said (E07-T3): accept-or-block is a
 	// judgement, and the intro is the only evidence the format carries.
-	encPriv, _ := identity.LoadEncryptionPrivateKey(identity.EncryptionKeyPath(cfg.KeysDir, identityValue))
-	decryptRequestIntros(pending, encPriv)
+	decryptRequestIntros(pending, loadDecryptKeys(cfg.KeysDir, identityValue))
 
 	if *jsonOut {
 		return writeOutput(stdout, true, map[string]any{"requests": pending, "accepted": accepts}, "")
@@ -388,17 +388,17 @@ type requestEntry struct {
 // nothing at all. Failures are written into Plaintext rather than returned —
 // one unreadable intro must not hide the rest of the queue, and the drain
 // means there is no second chance to look.
-func decryptRequestIntros(requests []requestEntry, encPriv []byte) {
+func decryptRequestIntros(requests []requestEntry, keys cryptoe2e.DecryptKeys) {
 	for i := range requests {
 		req := &requests[i]
 		if req.Encryption == nil || req.Encryption.Alg == "" {
 			continue
 		}
-		if encPriv == nil {
+		if !keys.CanOpen(req.Encryption.Alg) {
 			req.Plaintext = "[encrypted: no local encryption key]"
 			continue
 		}
-		plaintext, err := cryptoe2e.Decrypt(encPriv, cryptoe2e.EncryptedPayload{
+		plaintext, err := cryptoe2e.DecryptAny(keys, req.Encryption.Alg, cryptoe2e.EncryptedPayload{
 			Ciphertext:         req.Payload,
 			EphemeralPublicKey: req.Encryption.EphemeralPublicKey,
 			Nonce:              req.Encryption.Nonce,
@@ -532,10 +532,13 @@ func runPolicy(args []string, stdout, stderr io.Writer) int {
 	fs.Var(&noReadFor, "no-read-receipt-for", "identity that must not receive read receipts (repeatable)")
 	var trustedAuth stringList
 	fs.Var(&trustedAuth, "trusted-auth", "sign-in service (OAuth bridge) allowed to send you sign-in prompts (repeatable; \"none\" clears)")
+	requirePQ := fs.Bool("require-pq", false, "accept only post-quantum (seal v2) messages; kept as it was unless given")
 	jsonOut := fs.Bool("json", false, "output json")
-	if err := fs.Parse(normalizeArgs(args[1:], map[string]bool{"--json": true, "--anon-allow": true})); err != nil {
+	if err := fs.Parse(normalizeArgs(args[1:], map[string]bool{"--json": true, "--anon-allow": true, "--require-pq": true})); err != nil {
 		return 1
 	}
+	requirePQSet := false
+	fs.Visit(func(f *flag.Flag) { requirePQSet = requirePQSet || f.Name == "require-pq" })
 	relayURL, identityValue, token, ok := loadSysSession(*useIdentity, stderr)
 	if !ok {
 		return 1
@@ -585,6 +588,11 @@ func runPolicy(args []string, stdout, stderr io.Writer) int {
 		default:
 			fmt.Fprintln(stdout, "email: off")
 		}
+		if policy.RequirePQ {
+			fmt.Fprintln(stdout, "post-quantum: required (classical messages are refused)")
+		} else {
+			fmt.Fprintln(stdout, "post-quantum: preferred, classical accepted (default)")
+		}
 		if policy.ReadReceipts == nil {
 			fmt.Fprintln(stdout, "read receipts: enabled (default)")
 		} else {
@@ -618,6 +626,7 @@ func runPolicy(args []string, stdout, stderr io.Writer) int {
 					policy.TrustedAuthServices = prev.TrustedAuthServices
 				}
 				policy.Email = prev.Email
+				policy.RequirePQ = prev.RequirePQ
 			}
 		}
 		if *anonAllow || *anonChallenge != "" || *anonBits > 0 {
@@ -628,6 +637,9 @@ func runPolicy(args []string, stdout, stderr io.Writer) int {
 				MaxBytes:  *anonMaxBytes,
 				MaxPerDay: *anonMaxPerDay,
 			}
+		}
+		if requirePQSet {
+			policy.RequirePQ = *requirePQ
 		}
 		if err := policy.Validate(); err != nil {
 			fmt.Fprintln(stderr, err)
@@ -668,7 +680,7 @@ func checkPinnedKey(cfg config.Config, identityValue string, priv ed25519.Privat
 		return 0
 	}
 	contact, found := contacts.Find(recipient)
-	if !found || contact.PinnedKey == "" {
+	if !found {
 		return 0
 	}
 	// A cached document is enough to compare against the pin: the send that
@@ -677,6 +689,9 @@ func checkPinnedKey(cfg config.Config, identityValue string, priv ed25519.Privat
 	if err != nil {
 		return 0 // resolution problems surface later in the send path
 	}
+	if contact.PinnedKey == "" {
+		return checkPQPin(ctx, cfg, identityValue, priv, contacts, contact, recipientDocument(ctx, cfg, recipient, res), acceptNewKey, stderr)
+	}
 	resolved, err := idpkg.ParseEd25519PublicKey(res.Document.PublicKey)
 	if err != nil {
 		fmt.Fprintf(stderr, "resolved key for %s is invalid: %v\n", recipient, err)
@@ -684,21 +699,21 @@ func checkPinnedKey(cfg config.Config, identityValue string, priv ed25519.Privat
 	}
 	pinned, err := idpkg.ParseEd25519PublicKey(contact.PinnedKey)
 	if err == nil && bytes.Equal(resolved, pinned) {
-		return 0 // pin matches
+		return checkPQPin(ctx, cfg, identityValue, priv, contacts, contact, recipientDocument(ctx, cfg, recipient, res), acceptNewKey, stderr)
 	}
 	// Legitimate rotation: the new document lists the pinned key in
 	// previous_keys (E01-T5 rotation statement).
 	for _, prev := range res.Document.PreviousKeys {
 		if prevKey, err := idpkg.ParseEd25519PublicKey(prev.PublicKey); err == nil && bytes.Equal(prevKey, pinned) {
 			fmt.Fprintf(stderr, "note: %s rotated their key (old pin found in previous_keys); re-pinning\n", recipient)
-			repinContact(ctx, cfg, identityValue, priv, contacts, contact, res.Document.PublicKey, stderr)
-			return 0
+			contacts, contact = repinContact(ctx, cfg, identityValue, priv, contacts, contact, res.Document.PublicKey, stderr)
+			return checkPQPin(ctx, cfg, identityValue, priv, contacts, contact, recipientDocument(ctx, cfg, recipient, res), acceptNewKey, stderr)
 		}
 	}
 	if acceptNewKey {
 		fmt.Fprintf(stderr, "WARNING: re-pinning %s to a new key on your instruction (--accept-new-key)\n", recipient)
-		repinContact(ctx, cfg, identityValue, priv, contacts, contact, res.Document.PublicKey, stderr)
-		return 0
+		contacts, contact = repinContact(ctx, cfg, identityValue, priv, contacts, contact, res.Document.PublicKey, stderr)
+		return checkPQPin(ctx, cfg, identityValue, priv, contacts, contact, recipientDocument(ctx, cfg, recipient, res), acceptNewKey, stderr)
 	}
 	// Print the fingerprints first and the full keys after: the fingerprint
 	// is what the user can actually read to their contact over the phone,
@@ -718,16 +733,78 @@ func checkPinnedKey(cfg config.Config, identityValue string, priv ed25519.Privat
 }
 
 // repinContact best-effort updates the stored pin to newKey.
-func repinContact(ctx context.Context, cfg config.Config, identityValue string, priv ed25519.PrivateKey, contacts idpkg.ContactsFile, contact idpkg.Contact, newKey string, stderr io.Writer) {
+func repinContact(ctx context.Context, cfg config.Config, identityValue string, priv ed25519.PrivateKey, contacts idpkg.ContactsFile, contact idpkg.Contact, newKey string, stderr io.Writer) (idpkg.ContactsFile, idpkg.Contact) {
 	pub, err := idpkg.ParseEd25519PublicKey(newKey)
 	if err != nil {
-		return
+		return contacts, contact
 	}
 	contact.PinnedKey = idpkg.FormatEd25519PublicKey(pub)
 	contacts = contacts.Upsert(contact)
 	if err := putContacts(ctx, cfg.RelayURL, identityValue, priv, contacts); err != nil {
 		fmt.Fprintf(stderr, "note: failed to persist the new pin: %v\n", err)
 	}
+	return contacts, contact
+}
+
+// checkPQPin applies the post-quantum pin rule (PCP-0012 §4, EPIC-032
+// E32-T13) once the signing key is trusted, and persists what changed.
+func checkPQPin(ctx context.Context, cfg config.Config, identityValue string, priv ed25519.PrivateKey, contacts idpkg.ContactsFile, contact idpkg.Contact, doc idpkg.IdentityDocument, acceptNewKey bool, stderr io.Writer) int {
+	d := decidePQPin(contact, doc, acceptNewKey)
+	if d.message != "" {
+		fmt.Fprint(stderr, d.message)
+	}
+	if d.refuse {
+		return 1
+	}
+	if d.persist {
+		if err := putContacts(ctx, cfg.RelayURL, identityValue, priv, contacts.Upsert(d.contact)); err != nil {
+			fmt.Fprintf(stderr, "note: failed to persist the post-quantum pin: %v\n", err)
+		}
+	}
+	return 0
+}
+
+// pqPinDecision is what the post-quantum pin rule says about one send.
+type pqPinDecision struct {
+	contact idpkg.Contact // as it should be stored
+	persist bool          // the stored contact changed
+	refuse  bool          // do not send
+	message string        // for stderr
+}
+
+// decidePQPin: a contact first seen with an X-Wing key is pinned as pq; a
+// new X-Wing key (signed by the identity key the signing pin already holds to
+// account) is re-pinned with a note; a pq contact whose document stops
+// advertising one is a downgrade, refused unless acceptNewKey clears the flag.
+func decidePQPin(contact idpkg.Contact, doc idpkg.IdentityDocument, acceptNewKey bool) pqPinDecision {
+	keys, err := idpkg.RecipientKeysOf(doc)
+	if err != nil {
+		return pqPinDecision{contact: contact} // an unusable key surfaces in the send path
+	}
+	updated, change, err := idpkg.CheckContactPQ(contact, keys)
+	switch {
+	case errors.Is(err, idpkg.ErrPQDowngrade) && !acceptNewKey:
+		return pqPinDecision{contact: contact, refuse: true, message: fmt.Sprintf(
+			"REFUSING TO SEND: %s used post-quantum encryption before, but their identity no longer publishes a post-quantum key.\n"+
+				"This can mean a relay or registrar is trying to force classical encryption that a future quantum computer could break.\n"+
+				"Ask %s over a channel you already trust; if they really moved to an older app, re-send with --accept-new-key.\n",
+			contact.Identity, contact.Identity)}
+	case errors.Is(err, idpkg.ErrPQDowngrade):
+		updated = contact
+		updated.PQ, updated.PinnedKEMKey = false, ""
+		return pqPinDecision{contact: updated, persist: true, message: fmt.Sprintf(
+			"WARNING: sending to %s without post-quantum protection on your instruction (--accept-new-key)\n", contact.Identity)}
+	case err != nil:
+		return pqPinDecision{contact: contact}
+	}
+	switch change {
+	case idpkg.PQPinFirstSeen:
+		return pqPinDecision{contact: updated, persist: true}
+	case idpkg.PQPinKeyChanged:
+		return pqPinDecision{contact: updated, persist: true, message: fmt.Sprintf(
+			"note: %s has a new post-quantum key (signed by their identity key); re-pinning\n", contact.Identity)}
+	}
+	return pqPinDecision{contact: contact}
 }
 
 // promoteAcceptedContacts finishes handshakes this identity started.

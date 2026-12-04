@@ -526,6 +526,13 @@ func (c Config) Keys() (ed25519.PrivateKey, []byte, []byte, error) {
 	return signing, encPub, encPriv, nil
 }
 
+// KEMSeed derives the bridge identity's X-Wing seed (PCP-0012), the same
+// way every client derives its own from the master seed.
+func (c Config) KEMSeed() ([]byte, error) {
+	_, kemSeed, err := identity.DeriveKEMKey(c.Seed)
+	return kemSeed, err
+}
+
 // IdentityDomain maps a mail domain to the identity domain it routes to.
 func (c Config) IdentityDomain(mailDomain string) (string, bool) {
 	mailDomain = strings.ToLower(strings.TrimSuffix(mailDomain, "."))

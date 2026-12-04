@@ -98,7 +98,12 @@ func New(cfg Config, opts Options) (*Server, error) {
 		}
 	}
 	metrics := NewMetrics()
-	relay := NewRelay(cfg.RelayURL, cfg.BridgeID, signing, encPub, encPriv, cfg.Resolve)
+	kemSeed, err := cfg.KEMSeed()
+	if err != nil {
+		store.Close()
+		return nil, err
+	}
+	relay := NewRelay(cfg.RelayURL, cfg.BridgeID, signing, encPub, encPriv, cfg.Resolve).WithKEMSeed(kemSeed)
 	dir := NewDirectory(cfg)
 	s := &Server{cfg: cfg, log: log, Store: store, Relay: relay, Dir: dir, Blobs: blobs, Metrics: metrics, started: time.Now()}
 	var signer *DKIMSigner
@@ -183,6 +188,13 @@ func (s *Server) Publish(ctx context.Context) error {
 		caps["endpoints"] = map[string]string{"email_api": s.cfg.PublicURL}
 	}
 	raw, _ := json.MarshalIndent(caps, "", "  ")
+	// PCP-0012: the bridge's own X-Wing key, so uploads and replies to it are
+	// sealed post-quantum. Best effort, like capabilities.
+	if published, err := s.Relay.EnsureKEMPublished(ctx); err != nil {
+		s.log.Warn("kem statement not published", "err", err)
+	} else if published {
+		s.log.Info("published the bridge's post-quantum key")
+	}
 	return s.Relay.PutSystemFile(ctx, ".poweur/public/capabilities.json", raw)
 }
 

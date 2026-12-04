@@ -14,7 +14,7 @@ import {
   generateSeedIdentityJwks,
   jwksFromKeyBytes, keyBytesFromJwks,
   WebCryptoSigner, JwkDecryptor,
-  wrapKeysAES, unwrapKeysAES,
+  wrapKeysAES, unwrapKeysAES, kemSeedFromVault,
 } from "../../src/lib/vault.js";
 
 describe("vault — JWK ↔ @poweur/client key bytes", () => {
@@ -106,5 +106,35 @@ describe("vault — key wrapping (format is frozen for EPIC-011)", () => {
     const { signingJWK, encJWK, seed } = await generateSeedIdentityJwks();
     const wrapped = await wrapKeysAES(crypto.getRandomValues(new Uint8Array(32)), signingJWK, encJWK, seed);
     await expect(unwrapKeysAES(crypto.getRandomValues(new Uint8Array(32)), wrapped)).rejects.toThrow();
+  });
+});
+
+describe("vault — post-quantum key (PCP-0012)", () => {
+  it("derives the X-Wing key from the master seed, like the SDK and CLI", async () => {
+    const { signingJWK, encJWK, seed } = await generateSeedIdentityJwks();
+    const expected = sdk.deriveKEMKey(fromBase64(seed));
+    expect(kemSeedFromVault({ seed })).toEqual(expected.seed);
+    expect(keyBytesFromJwks("alice.poweur.net", signingJWK, encJWK, seed).kemSeed).toEqual(expected.seed);
+
+    const decryptor = new JwkDecryptor(encJWK, kemSeedFromVault({ seed }));
+    expect(decryptor.kemPublicKey).toBe(sdk.formatXWingPublicKey(expected.publicKey));
+    expect(await decryptor.kemSeedBytes()).toEqual(expected.seed);
+  });
+
+  it("opens a v2 seal made to the vault's key", async () => {
+    const { encJWK, seed } = await generateSeedIdentityJwks();
+    const decryptor = new JwkDecryptor(encJWK, kemSeedFromVault({ seed }));
+    const kemPub = sdk.parseXWingPublicKey(decryptor.kemPublicKey);
+    const sealed = sdk.sealV2WithDomain(kemPub, "hi", "poweur/msg/v1", new Uint8Array());
+    const opened = sdk.openSealV2WithDomain(await decryptor.kemSeedBytes(), sealed, "poweur/msg/v1", new Uint8Array());
+    expect(new TextDecoder().decode(opened)).toBe("hi");
+  });
+
+  it("has no post-quantum key without a seed (pre-EPIC-011 identity)", async () => {
+    const { encJWK } = await generateSeedIdentityJwks();
+    expect(kemSeedFromVault({})).toBeNull();
+    const decryptor = new JwkDecryptor(encJWK);
+    expect(decryptor.kemPublicKey).toBeUndefined();
+    await expect(decryptor.kemSeedBytes()).rejects.toThrow();
   });
 });

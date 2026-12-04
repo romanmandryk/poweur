@@ -48,6 +48,9 @@ function ContactPanel({ identity, close }: { identity: string; close: () => void
       <KvRow label="Pinned key" mono>
         {pinned ?? "not pinned"}
       </KvRow>
+      <KvRow label="Encryption">
+        <span id="cp-pq">{contact.pq ? "Post-quantum protected" : "Classical (no post-quantum key seen yet)"}</span>
+      </KvRow>
 
       <FormGroup className="mt-4">
         <Label htmlFor="cp-petname">Petname</Label>

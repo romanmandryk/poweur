@@ -41,28 +41,30 @@ type Server struct {
 	telemetry       *telemetry.Runtime
 	startupFailures []string
 	stop            chan struct{}
-	closeOnce       sync.Once
-	pruneOnce       sync.Once
-	cfg             config.Config
-	resolver        dns.Resolver
-	providers       *dns.ProviderFactory
-	identities      *storage.IdentityStore
-	inbox           *storage.InboxStore
-	requests        *storage.RequestStore
-	anonInbox       *storage.InboxStore
-	anon            *anonState
-	powSecret       []byte
-	acks            *storage.AckStore
-	challenges      *storage.ChallengeStore
-	requestNonces   requestNonces
-	keystore        *storage.KeystoreStore
-	rendezvous      *storage.RendezvousStore
-	sessions        *storage.SessionStore
-	rateLimit       *ratelimit.Limiter
-	bridgeRateLimit *ratelimit.Limiter
-	regGate         *RegistrationGate
-	client          *http.Client
-	idCache         *idpkg.Cache
+	// lastDriveCollect is touched only by the pruner goroutine.
+	lastDriveCollect time.Time
+	closeOnce        sync.Once
+	pruneOnce        sync.Once
+	cfg              config.Config
+	resolver         dns.Resolver
+	providers        *dns.ProviderFactory
+	identities       *storage.IdentityStore
+	inbox            *storage.InboxStore
+	requests         *storage.RequestStore
+	anonInbox        *storage.InboxStore
+	anon             *anonState
+	powSecret        []byte
+	acks             *storage.AckStore
+	challenges       *storage.ChallengeStore
+	requestNonces    requestNonces
+	keystore         *storage.KeystoreStore
+	rendezvous       *storage.RendezvousStore
+	sessions         *storage.SessionStore
+	rateLimit        *ratelimit.Limiter
+	bridgeRateLimit  *ratelimit.Limiter
+	regGate          *RegistrationGate
+	client           *http.Client
+	idCache          *idpkg.Cache
 	// idStore keeps the last verified document of remote senders, so their
 	// messages still verify while their web and DNS are down (EPIC-029).
 	// Nil when RELAY_STALE_IDENTITY_MAX is 0.
@@ -246,8 +248,41 @@ func (s *Server) runPruner() {
 		s.abuse.prune(time.Now().UTC())
 		s.pruneLocalityCache()
 		s.expireSpool()
+		s.collectDrives(time.Now())
 		s.event(context.Background(), "maintenance.prune", "success")
 	}
+}
+
+// driveCollectEvery spaces drive collections; the pruner ticks every five
+// minutes and collects when this much time has passed.
+const driveCollectEvery = 24 * time.Hour
+
+// collectDrives deletes superseded drive versions past DRIVE_RETENTION, the
+// chunks only they used, and redacts their sealed keys from the journal.
+func (s *Server) collectDrives(now time.Time) {
+	if s.engine == nil || (!s.lastDriveCollect.IsZero() && now.Sub(s.lastDriveCollect) < driveCollectEvery) {
+		return
+	}
+	s.lastDriveCollect = now
+	s.CollectDrives(context.Background())
+}
+
+// CollectDrives runs one drive collection now (the daily pruner's job).
+func (s *Server) CollectDrives(ctx context.Context) {
+	if s.engine == nil {
+		return
+	}
+	res, err := s.engine.CollectAll(ctx)
+	outcome := "success"
+	if err != nil {
+		outcome = "failure"
+		log.Printf("drive collection: %v", err)
+	}
+	if res.Versions+res.Chunks+res.Orphans+res.Redacted > 0 {
+		log.Printf("drive collection: %d versions, %d chunks, %d orphans, %d journal segments redacted, %d bytes freed",
+			res.Versions, res.Chunks, res.Orphans, res.Redacted, res.Freed)
+	}
+	s.event(ctx, "maintenance.drive_collect", outcome)
 }
 
 // expireSpool retires mail nobody ever came for, and tells each sender.
@@ -321,6 +356,7 @@ func (s *Server) Router() http.Handler {
 	handle("GET /hosted/availability", s.handleHostedAvailability)
 	handle("POST /identities/{identity}/export", s.handleIdentityExport)
 	handle("POST /identities/{identity}/rotate", s.handleIdentityRotate)
+	handle("PUT /identities/{identity}/kem", s.handleKEMStatementPut)
 	handle("PUT /identities/{identity}/keystore", s.handleKeystorePut)
 	handle("POST /identities/{identity}/keystore/list", s.handleKeystoreList)
 	handle("POST /identities/{identity}/keystore/fetch", s.handleKeystoreFetch)
@@ -643,6 +679,10 @@ func (s *Server) handleIdentitiesPost(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_identity_document", "document public key mismatch")
 			return
 		}
+		if code, detail, ok := checkDocumentKEM(doc, nil); !ok {
+			writeError(w, http.StatusBadRequest, code, detail)
+			return
+		}
 		docJSON = req.IdentityDocument
 	} else {
 		// Synthesize a document for DNS registrations (and hosted clients that
@@ -836,6 +876,10 @@ func (s *Server) handleMessagesPost(w http.ResponseWriter, r *http.Request) {
 			"messages must be end-to-end encrypted (alg, ephemeral_public_key, nonce required)")
 		return
 	}
+	if detail := checkSealShape(msg.Encryption.Alg, msg.Encryption.EphemeralPublicKey); detail != "" {
+		writeError(w, http.StatusBadRequest, "invalid_encryption", detail)
+		return
+	}
 	// Typed envelope extensions (E09-T3): shape checks and the reserved
 	// `sys.*` namespace. Cheap, plaintext, and ahead of signature
 	// verification — an envelope whose metadata carries a control character
@@ -913,6 +957,12 @@ func (s *Server) handleMessagesPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if recipientLocal {
+		// PCP-0012 §4: a recipient that requires post-quantum sealing gets
+		// nothing else, from anyone (alg is plaintext and signed).
+		if !s.admitsSeal(r.Context(), msg.Recipient, msg.Encryption.Alg) {
+			writeError(w, http.StatusUnprocessableEntity, "pq_required", pqRequiredDetail)
+			return
+		}
 		// Inbox policy (EPIC-007): the recipient's relay is the enforcement
 		// point for local and cross-relay-forwarded senders alike.
 		verdict, detail := s.evaluateInboxPolicy(r.Context(), msg)
