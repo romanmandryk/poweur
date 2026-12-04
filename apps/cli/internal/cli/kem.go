@@ -170,7 +170,7 @@ func loadDecryptKeys(keysDir, identityValue string) cryptoe2e.DecryptKeys {
 
 // relayKEMCache holds statements fetched from relays for this process, so
 // one send does not fetch twice (the pin check and the seal).
-var relayKEMCache sync.Map // identity → *idpkg.KEMStatement (nil: none)
+var relayKEMCache sync.Map // identity + signing key → *idpkg.KEMStatement (nil: none)
 
 // recipientDocument is res.Document, completed with the kem statement from
 // the recipient's own relay when DNS alone answered (no web host for the
@@ -181,7 +181,9 @@ func recipientDocument(ctx context.Context, cfg config.Config, recipient string,
 	if res.Document.KEM != nil || res.Source != idpkg.SourceDNS {
 		return res.Document
 	}
-	key := strings.ToLower(recipient)
+	// Keyed by the DNS-confirmed signing key too: a re-created identity is
+	// someone else, and in-process callers (tests) see many of them.
+	key := strings.ToLower(recipient) + "|" + idpkg.NormalizePublicKeyKey(res.Document.PublicKey)
 	if cached, ok := relayKEMCache.Load(key); ok {
 		other := res.Document
 		other.KEM, _ = cached.(*idpkg.KEMStatement)

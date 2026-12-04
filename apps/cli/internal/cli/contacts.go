@@ -394,7 +394,7 @@ func decryptRequestIntros(requests []requestEntry, keys cryptoe2e.DecryptKeys) {
 		if req.Encryption == nil || req.Encryption.Alg == "" {
 			continue
 		}
-		if keys.X25519 == nil && keys.KEM == nil {
+		if !keys.CanOpen(req.Encryption.Alg) {
 			req.Plaintext = "[encrypted: no local encryption key]"
 			continue
 		}

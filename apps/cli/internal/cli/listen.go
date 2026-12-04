@@ -461,7 +461,7 @@ func renderInboxPayload(payload []byte, r inboxRender, stdout, stderr io.Writer)
 		display := msg.Payload
 		decrypted := false
 		if msg.Encryption != nil && msg.Encryption.Alg != "" {
-			if keys.X25519 == nil && keys.KEM == nil {
+			if !keys.CanOpen(msg.Encryption.Alg) {
 				display = "[encrypted: no local encryption key]"
 			} else {
 				plaintext, err := cryptoe2e.DecryptAny(keys, msg.Encryption.Alg, cryptoe2e.EncryptedPayload{

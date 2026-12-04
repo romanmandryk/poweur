@@ -82,11 +82,19 @@ func (r AppendRecord) Validate() error {
 	return nil
 }
 
+// ephemeralSize is 32 (seal v1) unless the field is a v2 encapsulation.
+func ephemeralSize(payload identity.SealedPayload) int {
+	if IsPostQuantum(payload) {
+		return identity.XWingCiphertextSize
+	}
+	return 32
+}
+
 func validatePayload(payload identity.SealedPayload) error {
 	for _, field := range []struct {
 		value string
 		size  int
-	}{{payload.EphemeralPublicKey, 32}, {payload.Nonce, 12}, {payload.Ciphertext, 0}} {
+	}{{payload.EphemeralPublicKey, ephemeralSize(payload)}, {payload.Nonce, 12}, {payload.Ciphertext, 0}} {
 		if len(field.value) > base64.RawURLEncoding.EncodedLen(MaxChunkBytes) {
 			return errors.New("sealed field too large")
 		}
@@ -207,12 +215,7 @@ func (r *AppendRecord) sealContent(nodePublic, plaintext []byte, random io.Reade
 	if err != nil {
 		return err
 	}
-	var payload identity.SealedPayload
-	if random == nil {
-		payload, err = identity.Seal(nodePublic, plaintext, identity.DriveRecordDomain, context)
-	} else {
-		payload, err = identity.SealWithReader(nodePublic, plaintext, identity.DriveRecordDomain, context, random)
-	}
+	payload, err := seal(nodePublic, plaintext, identity.DriveRecordDomain, context, random)
 	if err != nil {
 		return err
 	}
@@ -240,7 +243,7 @@ func (r AppendRecord) OpenContent(nodePrivate []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	plaintext, err := identity.OpenSeal(nodePrivate, *r.Sealed, identity.DriveRecordDomain, context)
+	plaintext, err := open(NodeOpener(nodePrivate), *r.Sealed, identity.DriveRecordDomain, context)
 	if err != nil {
 		return nil, err
 	}

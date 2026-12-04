@@ -26,6 +26,7 @@ import (
 	"github.com/poweur/cli/internal/journal"
 	"github.com/poweur/cli/internal/session"
 	idpkg "github.com/poweur/identity"
+	protocol "github.com/poweur/identity/drive"
 )
 
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -716,7 +717,9 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		body, extra, err := prepareAttachment(context.Background(), cfg.RelayURL, identityValue, identityPriv, encPriv, recipientEncPub, recipient, *attachPath, caption)
+		// The file is shared to the recipient's X-Wing key when they have one.
+		shareTo := protocol.RecipientPublic(cryptoe2e.RecipientKeysFor(recipientEncPub, recipientDocument(context.Background(), cfg, recipient, resolved)))
+		body, extra, err := prepareAttachment(context.Background(), cfg.RelayURL, identityValue, identityPriv, encPriv, shareTo, recipient, *attachPath, caption)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1

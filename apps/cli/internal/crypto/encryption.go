@@ -84,6 +84,15 @@ type DecryptKeys struct {
 	KEM    []byte
 }
 
+// CanOpen reports whether these keys hold the one alg needs: the X-Wing seed
+// for seal v2, the X25519 key otherwise.
+func (k DecryptKeys) CanOpen(alg string) bool {
+	if alg == idpkg.SealAlgorithmV2 {
+		return len(k.KEM) == idpkg.XWingSeedSize
+	}
+	return len(k.X25519) == 32
+}
+
 // DecryptAny opens a message payload by its algorithm (an empty alg is v1,
 // as older senders wrote it). A v2 seal is never retried as v1.
 func DecryptAny(keys DecryptKeys, alg string, payload EncryptedPayload) ([]byte, error) {

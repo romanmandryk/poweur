@@ -260,6 +260,10 @@ func openDriveFiles(use, target string, stderr io.Writer) (*driveclient.Files, b
 		target = ""
 	}
 	files := &driveclient.Files{Client: &driveclient.Client{Relay: relay, Identity: name, Drive: target, Key: key, Cache: driveclient.FileCache{Dir: filepath.Join(home, ".poweur", "cache", "drive-chunks")}}, EncryptionKey: encryption}
+	// With the X-Wing seed, the root and shares to us are post-quantum (EPIC-032 T6).
+	if kemSeed, err := identity.LoadKEMSeed(cfg.KeysDir, name); err == nil {
+		files.KEMSeed = kemSeed
+	}
 	files.Authors = func(author string) (ed25519.PublicKey, error) {
 		res, err := identity.ResolveIdentity(context.Background(), author)
 		if err != nil {

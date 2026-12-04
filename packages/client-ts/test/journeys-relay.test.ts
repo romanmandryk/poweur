@@ -260,7 +260,7 @@ describe("journey: anonymous tiers", () => {
 
 /** Another device of the same identity: same keys, nothing remembered. */
 function secondDevice(who: TestIdentity): MessageHistory {
-  const files = new DriveFiles(new DriveClient(who.client.relay, who.client.signer), fileKeys(who.keys.signingPrivateKey, who.keys.encryptionPrivateKey!));
+  const files = new DriveFiles(new DriveClient(who.client.relay, who.client.signer), fileKeys(who.keys.signingPrivateKey, who.keys.encryptionPrivateKey!, who.keys.kemSeed));
   return new MessageHistory(who.identity, (who.client as unknown as { decryptor: Decryptor }).decryptor, files);
 }
 

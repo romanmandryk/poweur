@@ -171,7 +171,7 @@ func runAnon(args []string, stdout, stderr io.Writer) int {
 	for _, m := range messages {
 		display := "[encrypted: no local encryption key]"
 		opened := false
-		if (keys.X25519 != nil || keys.KEM != nil) && m.Encryption != nil {
+		if m.Encryption != nil && keys.CanOpen(m.Encryption.Alg) {
 			plaintext, err := cryptoe2e.DecryptAny(keys, m.Encryption.Alg, cryptoe2e.EncryptedPayload{
 				Ciphertext:         m.Payload,
 				EphemeralPublicKey: m.Encryption.EphemeralPublicKey,

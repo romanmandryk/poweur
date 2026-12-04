@@ -92,7 +92,8 @@ export function validateShare(s: Share): void {
   if (!Number.isSafeInteger(s.generation) || s.generation < 1) throw new Error("invalid generation");
   if (keyBearing(s.role) !== Boolean(s.node_key)) throw new Error("read, write and admin shares carry the node key; append and create do not");
   if (s.node_key) validatePayload(s.node_key);
-  if (strictBase64(s.node_public).length !== 32) throw new Error("invalid node public key");
+  // 32 bytes: an X25519 key (older shares); 1216: the node's X-Wing key (EPIC-032).
+  if (![32, 1216].includes(strictBase64(s.node_public).length)) throw new Error("invalid node public key");
   if ((s.expires && !validTime(s.expires)) || !validTime(s.issued)) throw new Error("invalid share times");
   for (const v of [s.caps.bytes, s.caps.files, s.caps.records, s.caps.downloads, s.caps.per_hour, s.pow]) counter(v);
   if ((s.pow ?? 0) > 30) throw new Error("proof-of-work difficulty above the protocol maximum");

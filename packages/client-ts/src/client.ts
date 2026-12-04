@@ -213,9 +213,10 @@ export class PoweurClient {
     // far it has read each conversation, so a refresh reads only what is new.
     this.#history ??= (async () => {
       const encryptionPrivateKey = await this.decryptor!.privateKeyBytes();
+      const kemSeed = this.decryptor!.kemSeedBytes && this.decryptor!.kemPublicKey ? await this.decryptor!.kemSeedBytes() : null;
       const signBytes = this.signer.signBytes?.bind(this.signer);
       const files = signBytes
-        ? new DriveFiles(new DriveClient(this.relay, this.signer), { sign: signBytes, encryptionPrivateKey })
+        ? new DriveFiles(new DriveClient(this.relay, this.signer), { sign: signBytes, encryptionPrivateKey, kemSeed })
         : undefined;
       return new MessageHistory(this.signer.identity, this.decryptor!, files);
     })();
@@ -236,7 +237,8 @@ export class PoweurClient {
     if (!this.decryptor) throw new PoweurError("invalid_argument", "the consent log needs the identity's encryption key");
     const signBytes = this.signer.signBytes?.bind(this.signer);
     if (!signBytes) throw new PoweurError("unsupported", "the consent log needs a signer for the drive");
-    const files = new DriveFiles(new DriveClient(this.relay, this.signer), { sign: signBytes, encryptionPrivateKey: await this.decryptor.privateKeyBytes() });
+    const kemSeed = this.decryptor.kemSeedBytes && this.decryptor.kemPublicKey ? await this.decryptor.kemSeedBytes() : null;
+    const files = new DriveFiles(new DriveClient(this.relay, this.signer), { sign: signBytes, encryptionPrivateKey: await this.decryptor.privateKeyBytes(), kemSeed });
     return new DriveJsonLog(files, AUTH_LOG_PATH);
   }
 

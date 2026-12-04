@@ -62,7 +62,7 @@ it("uses a session key for system files, devices and drive reads, then rejects i
 });
 
 it("encrypts multi-chunk files, replaces, moves and reopens their key tree", async () => {
-  const files = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!));
+  const files = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed));
   const root = await files.root();
   const folder = await files.create(root, "projects", "folder");
   const bytes = new Uint8Array(4 * 1024 * 1024 + 37).fill(91);
@@ -84,7 +84,7 @@ it("encrypts multi-chunk files, replaces, moves and reopens their key tree", asy
 }, 60_000);
 
 it("folds an append log and refuses nodes outside a scoped folder", async () => {
-  const files = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!));
+  const files = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed));
   const root = await files.root();
   const logFile = await files.create(root, "board.log", "file", new Uint8Array(), "append");
   const text = new TextEncoder();
@@ -122,7 +122,7 @@ it("reads history incrementally across two devices", async () => {
     const transport = count
       ? new RelayClient(relay.baseUrl, { fetch: async (url, init) => { requests.push(`${init?.method ?? "GET"} ${new URL(String(url)).pathname}`); return fetch(url, init); } })
       : carol.client.relay;
-    const files = new DriveFiles(new DriveClient(transport, carol.client.signer), fileKeys(carol.keys.signingPrivateKey, carol.keys.encryptionPrivateKey!));
+    const files = new DriveFiles(new DriveClient(transport, carol.client.signer), fileKeys(carol.keys.signingPrivateKey, carol.keys.encryptionPrivateKey!, carol.keys.kemSeed));
     return new MessageHistory(carol.identity, (carol.client as unknown as { decryptor: Decryptor }).decryptor, files);
   };
   const phone = device(true), laptop = device(false);
@@ -160,14 +160,14 @@ it("a member reads and writes through their share with only their own keys", asy
       return fromBase64(key);
     },
   };
-  const owner = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), { ...fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!), ...publicKeys });
+  const owner = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), { ...fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed), ...publicKeys });
   const team = await owner.create(await owner.root(), "team", "folder");
   await owner.create(team, "plan.txt", "file", new TextEncoder().encode("alice's plan"));
   const bobEnc = fromBase64((await resolveEncryptionKey(bob.identity, resolve))!);
   await owner.shareWith(team, bob.identity, bobEnc, "write");
 
   // Bob: his signer, his encryption key, alice's drive.
-  const member = new DriveFiles(new DriveClient(bob.client.relay, bob.client.signer, alice.identity), { ...fileKeys(bob.keys.signingPrivateKey, bob.keys.encryptionPrivateKey!), ...publicKeys });
+  const member = new DriveFiles(new DriveClient(bob.client.relay, bob.client.signer, alice.identity), { ...fileKeys(bob.keys.signingPrivateKey, bob.keys.encryptionPrivateKey!, bob.keys.kemSeed), ...publicKeys });
   const shared = await member.shared();
   expect(shared.map(file => file.manifest.node)).toEqual([team.manifest.node]);
   const text = async (files: DriveFiles, path: string) => { const chunks = []; for await (const c of files.read(await files.resolve(path))) chunks.push(c); return Buffer.concat(chunks).toString(); };
@@ -175,11 +175,11 @@ it("a member reads and writes through their share with only their own keys", asy
   await member.replace(await member.resolve(`/${team.manifest.node}/plan.txt`), new TextEncoder().encode("bob's plan"));
   await member.create(await member.resolve(`/${team.manifest.node}`), "notes.txt", "file", new TextEncoder().encode("bob's notes"));
   // Alice's client accepts bob's versions only because his share allows them.
-  const fresh = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), { ...fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!), ...publicKeys });
+  const fresh = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), { ...fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed), ...publicKeys });
   expect(await text(fresh, "/team/plan.txt")).toBe("bob's plan");
   expect(await text(fresh, "/team/notes.txt")).toBe("bob's notes");
   // Without a share, carol gets nothing — the relay refuses and so does her client.
-  const stranger = new DriveFiles(new DriveClient(carol.client.relay, carol.client.signer, alice.identity), { ...fileKeys(carol.keys.signingPrivateKey, carol.keys.encryptionPrivateKey!), ...publicKeys });
+  const stranger = new DriveFiles(new DriveClient(carol.client.relay, carol.client.signer, alice.identity), { ...fileKeys(carol.keys.signingPrivateKey, carol.keys.encryptionPrivateKey!, carol.keys.kemSeed), ...publicKeys });
   await expect(stranger.open(team.manifest.node)).rejects.toBeTruthy();
 });
 
@@ -191,7 +191,7 @@ it("keeps a revoked member's versions valid and rotates keys so writes resume", 
     async authorKey(author: string) { return fromBase64((await resolveSigningKey(author, resolve))!); },
     async encryptionKey(member: string) { return fromBase64((await resolveEncryptionKey(member, resolve))!); },
   };
-  const ownerFiles = () => new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), { ...fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!), ...publicKeys });
+  const ownerFiles = () => new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), { ...fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed), ...publicKeys });
   const owner = ownerFiles();
   const text = async (files: DriveFiles, file: OpenFile) => { const chunks = []; for await (const c of files.read(file)) chunks.push(c); return Buffer.concat(chunks).toString(); };
   const lab = await owner.create(await owner.root(), "lab", "folder");
@@ -201,7 +201,7 @@ it("keeps a revoked member's versions valid and rotates keys so writes resume", 
   await owner.append(journal, new TextEncoder().encode("before"));
   const bobShare = await owner.shareWith(lab, bob.identity, await publicKeys.encryptionKey(bob.identity), "write");
   await owner.shareWith(lab, dave.identity, await publicKeys.encryptionKey(dave.identity), "read");
-  const bobFiles = new DriveFiles(new DriveClient(bob.client.relay, bob.client.signer, alice.identity), { ...fileKeys(bob.keys.signingPrivateKey, bob.keys.encryptionPrivateKey!), ...publicKeys });
+  const bobFiles = new DriveFiles(new DriveClient(bob.client.relay, bob.client.signer, alice.identity), { ...fileKeys(bob.keys.signingPrivateKey, bob.keys.encryptionPrivateKey!, bob.keys.kemSeed), ...publicKeys });
   await bobFiles.create(await bobFiles.resolve(`/${lab.manifest.node}`), "bob.txt", "file", new TextEncoder().encode("by bob"));
 
   await owner.client.unshare(bobShare.id);
@@ -221,18 +221,18 @@ it("keeps a revoked member's versions valid and rotates keys so writes resume", 
   await rotated.append(log, new TextEncoder().encode("after"));
   expect((await rotated.tail(log, 1)).map(r => new TextDecoder().decode(r.plain))).toEqual(["before", "after"]);
   // Dave reopens through his re-issued share; bob's old key opens nothing new.
-  const daveFiles = new DriveFiles(new DriveClient(dave.client.relay, dave.client.signer, alice.identity), { ...fileKeys(dave.keys.signingPrivateKey, dave.keys.encryptionPrivateKey!), ...publicKeys });
+  const daveFiles = new DriveFiles(new DriveClient(dave.client.relay, dave.client.signer, alice.identity), { ...fileKeys(dave.keys.signingPrivateKey, dave.keys.encryptionPrivateKey!, dave.keys.kemSeed), ...publicKeys });
   expect(await text(daveFiles, await daveFiles.resolve(`/${lab.manifest.node}/after.txt`))).toBe("after");
   await expect(bobFiles.open(lab.manifest.node)).rejects.toBeTruthy();
 }, 120_000);
 
 it("lists a folder in one request, without challenge round trips", async () => {
-  const setup = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!));
+  const setup = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed));
   const photos = await setup.create(await setup.create(await setup.root(), "albums", "folder"), "photos", "folder");
   await Promise.all(Array.from({ length: 12 }, (_, i) => setup.create(photos, `p${i}.jpg`, "file", new TextEncoder().encode(`photo ${i}`))));
   const requests: string[] = [];
   const counting = new RelayClient(relay.baseUrl, { fetch: async (url, init) => { requests.push(`${init?.method ?? "GET"} ${new URL(String(url)).pathname}`); return fetch(url, init); } });
-  const files = new DriveFiles(new DriveClient(counting, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!));
+  const files = new DriveFiles(new DriveClient(counting, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed));
   // Opening a folder two levels down: one request for it and its ancestors.
   const folder = await files.open(photos.manifest.node);
   expect(folder.name).toBe("photos");
@@ -250,7 +250,7 @@ it("lists a folder in one request, without challenge round trips", async () => {
 }, 60_000);
 
 it("opens a password link with only the fragment and the password", async () => {
-  const owner = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!));
+  const owner = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed));
   const folder = await owner.create(await owner.root(), "published", "folder");
   await owner.create(folder, "report.txt", "file", new TextEncoder().encode("quarterly numbers"));
   const { share, fragment } = await owner.link(folder, "read", "", "open sesame");
@@ -269,7 +269,7 @@ it("opens a password link with only the fragment and the password", async () => 
 }, 30_000);
 
 it("uploads through a password-protected create-only file request", async () => {
-  const owner = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!));
+  const owner = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed));
   const folder = await owner.create(await owner.root(), "requests", "folder");
   const { share, fragment } = await owner.link(folder, "create", "", "drop here", { caps: { files: 2 }, pow: 8 });
   const options = { origin: relay.baseUrl, drive: alice.identity, link: share.link!, fragment, resolve: localResolveOptions(relay.baseUrl) };
@@ -279,7 +279,7 @@ it("uploads through a password-protected create-only file request", async () => 
   await request.submit("notes.txt", new TextEncoder().encode("second submission"));
   await expect(request.submit("over-cap.txt", new Uint8Array([1]))).rejects.toMatchObject({ status: 429 });
 
-  const fresh = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!));
+  const fresh = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed));
   const uploaded = await fresh.list(await fresh.open(folder.manifest.node));
   expect(uploaded.map(file => file.name).sort()).toEqual(["budget.pdf", "notes.txt"]);
   const budget = uploaded.find(file => file.name === "budget.pdf")!;
@@ -288,7 +288,7 @@ it("uploads through a password-protected create-only file request", async () => 
 });
 
 it("creates a bounded-memory multi-file transfer and revokes its bytes", async () => {
-  const owner = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!));
+  const owner = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed));
   const large = new Uint8Array(4 * 1024 * 1024 + 19).fill(73);
   const ranges: number[] = [];
   const checkpoints: string[] = [];
@@ -319,7 +319,7 @@ it("creates a bounded-memory multi-file transfer and revokes its bytes", async (
 }, 120_000);
 
 it("releases an expired transfer's files and link", async () => {
-  const owner = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!));
+  const owner = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed));
   const soon = new Date(Date.now() + 60_000).toISOString().replace(/\.\d{3}Z$/, "Z");
   const state = await createTransfer(owner, [{ name: "a.txt", size: 1, async slice() { return new Uint8Array([65]); } }], { origin: relay.baseUrl, expiresAt: soon });
   // Kept out of the owner's browsable tree.
@@ -338,7 +338,7 @@ it("sends an attachment only its recipient can open", async () => {
   const bob = await createTestIdentity(relay.baseUrl, "attach");
   const carol = await createTestIdentity(relay.baseUrl, "snoop");
   const resolve = localResolveOptions(relay.baseUrl);
-  const sender = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!));
+  const sender = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed));
   const bytes = new Uint8Array(4 * 1024 * 1024 + 99).map((_, i) => i % 251);
   const { body, metadata } = await prepareAttachment(sender, bob.identity, fromBase64((await resolveEncryptionKey(bob.identity, resolve))!),
     { name: "scan.pdf", mime: "application/pdf", bytes, caption: "the scan" });
@@ -360,7 +360,7 @@ it("sends an attachment only its recipient can open", async () => {
 it("pages a large archive: newest per conversation first, then one request per older page", async () => {
   const dana = await createTestIdentity(relay.baseUrl, "archive");
   const decryptor = (dana.client as unknown as { decryptor: Decryptor }).decryptor;
-  const keys = fileKeys(dana.keys.signingPrivateKey, dana.keys.encryptionPrivateKey!);
+  const keys = fileKeys(dana.keys.signingPrivateKey, dana.keys.encryptionPrivateKey!, dana.keys.kemSeed);
   const seeder = new MessageHistory(dana.identity, decryptor, new DriveFiles(new DriveClient(dana.client.relay, dana.client.signer), keys));
   const peers = ["erin.poweur.net", "fred.poweur.net"];
   const at = (i: number) => new Date(Date.UTC(2026, 8, 1) + i * 60_000).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -399,7 +399,7 @@ it("pages a large archive: newest per conversation first, then one request per o
 }, 180_000);
 
 it("publishes a public folder that anyone reads at /pub", async () => {
-  const owner = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!));
+  const owner = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed));
   const root = await owner.root();
   const site = await owner.createPublic(root, `site${Date.now().toString(36)}`, "folder");
   const page = await owner.create(site, "index.html", "file", new TextEncoder().encode("<p>v1</p>"));
@@ -418,7 +418,7 @@ it("publishes a public folder that anyone reads at /pub", async () => {
   await owner.replace(page, new TextEncoder().encode("<p>v2</p>"));
   expect((await pub(`${site.name}/index.html`)).body).toBe("<p>v2</p>");
   // Another client of the owner sees it as public, by its plaintext name.
-  const fresh = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!));
+  const fresh = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed));
   const listed = (await fresh.list(await fresh.root())).find(file => file.manifest.node === site.manifest.node);
   expect(listed).toMatchObject({ name: site.name, public: true });
   const text = []; for await (const chunk of fresh.read((await fresh.list(listed!)).find(f => f.name === "index.html")!)) text.push(chunk);
@@ -437,7 +437,7 @@ it("keeps the sign-in consent log encrypted on the drive", async () => {
   await log.append({ at: "2026-09-29T12:01:00Z", action: "signin", audience: "https://second-app.example", signer: "web" });
   expect((await log.recent(1)).map((r) => r.audience)).toEqual(["https://second-app.example"]);
   // Another device reads it; the relay's store never holds it in the clear.
-  const other = new DriveJsonLog<Record<string, unknown>>(new DriveFiles(new DriveClient(erin.client.relay, erin.client.signer), fileKeys(erin.keys.signingPrivateKey, erin.keys.encryptionPrivateKey!)), ".poweur/private/logs/auth.log");
+  const other = new DriveJsonLog<Record<string, unknown>>(new DriveFiles(new DriveClient(erin.client.relay, erin.client.signer), fileKeys(erin.keys.signingPrivateKey, erin.keys.encryptionPrivateKey!, erin.keys.kemSeed)), ".poweur/private/logs/auth.log");
   expect((await other.recent()).map((r) => r.audience)).toEqual(["https://secret-app.example", "https://second-app.example"]);
   const walk = (dir: string): string[] => readdirSync(dir).flatMap((name) => { const path = join(dir, name); return statSync(path).isDirectory() ? walk(path) : [path]; });
   for (const path of walk(relay.dataDir)) expect(readFileSync(path).includes("secret-app.example"), path).toBe(false);

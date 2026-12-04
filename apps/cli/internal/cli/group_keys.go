@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"github.com/poweur/cli/internal/config"
+	cryptoe2e "github.com/poweur/cli/internal/crypto"
 	driveclient "github.com/poweur/cli/internal/drive"
 	"github.com/poweur/cli/internal/identity"
 	idpkg "github.com/poweur/identity"
+	protocol "github.com/poweur/identity/drive"
 )
 
 // Group keys (EPIC-024 E24-T3): every membership change issues the next
@@ -176,11 +178,16 @@ func shareRecipientKey(ctx context.Context, member string) ([]byte, error) {
 	if doc, err := identity.FetchGroupPublicKey(ctx, member); err == nil {
 		return base64.RawURLEncoding.DecodeString(doc.Public)
 	}
-	key, err := identity.LookupEncryptionKey(ctx, member)
+	key, resolved, err := identity.LookupEncryptionKeyCached(ctx, member)
 	if err == nil && len(key) != 32 {
 		err = fmt.Errorf("no encryption key for %s", member)
 	}
-	return key, err
+	if err != nil {
+		return nil, err
+	}
+	// The member's X-Wing key when they publish one (EPIC-032 T6).
+	cfg, _ := config.Load()
+	return protocol.RecipientPublic(cryptoe2e.RecipientKeysFor(key, recipientDocument(ctx, cfg, member, resolved))), nil
 }
 
 // joinGroups lets files open drives shared with the named groups: it loads

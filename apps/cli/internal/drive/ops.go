@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	idpkg "github.com/poweur/identity"
 	"net/url"
 	"unicode/utf8"
 
@@ -346,7 +347,8 @@ func (f *Files) Link(ctx context.Context, file *File, role, expires, password st
 		}
 		verifier = derived[32:]
 	}
-	pub, err := public(secret)
+	// The link secret opens like a node key: seal to its X-Wing key.
+	pub, err := protocol.NodeKEMPublic(secret)
 	if err != nil {
 		return protocol.Share{}, nil, err
 	}
@@ -364,15 +366,17 @@ func (f *Files) issue(ctx context.Context, file *File, s protocol.Share, recipie
 	if err != nil {
 		return protocol.Share{}, err
 	}
-	nodePub, err := public(file.NodeKey)
+	// node_public is the node's X-Wing key: an X25519 one here would let a
+	// quantum attacker recover the node key from the stored share.
+	nodePub, err := protocol.NodeKEMPublic(file.NodeKey)
 	if err != nil {
 		return protocol.Share{}, err
 	}
 	role := s.Role
 	share := protocol.Share{Format: 1, Drive: f.driveID(), ID: id, Node: file.Manifest.Node, Member: s.Member, Link: s.Link, Role: role, Generation: file.Manifest.Generation, NodePublic: base64.RawURLEncoding.EncodeToString(nodePub), Expires: s.Expires, Caps: s.Caps, PoW: s.PoW, Issuer: f.Client.Identity, Issued: nowRFC3339()}
 	if protocol.KeyBearing(role) {
-		if len(recipient) != 32 {
-			return protocol.Share{}, errors.New("share recipient key must be 32 bytes")
+		if len(recipient) != 32 && len(recipient) != idpkg.XWingPublicKeySize {
+			return protocol.Share{}, errors.New("share recipient key must be an X25519 or X-Wing public key")
 		}
 		sealed, err := protocol.SealKey(recipient, file.NodeKey, contextFor(file.Manifest, protocol.PurposeNodeKey))
 		if err != nil {
@@ -545,7 +549,7 @@ func (f *Files) Rotate(ctx context.Context, file *File) (*Rotated, error) {
 				return nil, err
 			}
 		}
-		parentPub, err := public(parentKey)
+		parentPub, err := f.sealTarget(parentKey)
 		if err != nil {
 			return nil, err
 		}
@@ -565,7 +569,7 @@ func (f *Files) Rotate(ctx context.Context, file *File) (*Rotated, error) {
 					return nil, err
 				}
 			}
-			nodePub, err := public(nodeKey)
+			nodePub, err := protocol.NodeKEMPublic(nodeKey)
 			if err != nil {
 				return nil, err
 			}
