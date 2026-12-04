@@ -61,7 +61,7 @@ type driveHandle struct {
 	// It has its own lock so reads fetch from the store without holding mu.
 	cacheMu   sync.Mutex
 	manifests map[string]drive.Manifest
-	// indexed is set once the drive is listed under drive-index/.
+	// indexed is set once the drive is listed under drives/-index/.
 	indexed bool
 }
 
@@ -128,7 +128,9 @@ func (e *Engine) open(ctx context.Context, driveID string) (*driveHandle, error)
 	return h, nil
 }
 
-const driveIndexDir = "drive-index/"
+// driveIndexDir sits inside the drives/ layout; no identity directory can
+// start with a hyphen (DNS labels cannot), so it never names a drive.
+const driveIndexDir = "drives/-index/"
 
 // Drives lists the drives this store holds, from the index each drive
 // joins when it is first opened with a journal.
