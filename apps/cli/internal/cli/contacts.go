@@ -341,8 +341,7 @@ func runRequests(args []string, stdout, stderr io.Writer) int {
 
 	// Show what the stranger actually said (E07-T3): accept-or-block is a
 	// judgement, and the intro is the only evidence the format carries.
-	encPriv, _ := identity.LoadEncryptionPrivateKey(identity.EncryptionKeyPath(cfg.KeysDir, identityValue))
-	decryptRequestIntros(pending, encPriv)
+	decryptRequestIntros(pending, loadDecryptKeys(cfg.KeysDir, identityValue))
 
 	if *jsonOut {
 		return writeOutput(stdout, true, map[string]any{"requests": pending, "accepted": accepts}, "")
@@ -388,17 +387,17 @@ type requestEntry struct {
 // nothing at all. Failures are written into Plaintext rather than returned —
 // one unreadable intro must not hide the rest of the queue, and the drain
 // means there is no second chance to look.
-func decryptRequestIntros(requests []requestEntry, encPriv []byte) {
+func decryptRequestIntros(requests []requestEntry, keys cryptoe2e.DecryptKeys) {
 	for i := range requests {
 		req := &requests[i]
 		if req.Encryption == nil || req.Encryption.Alg == "" {
 			continue
 		}
-		if encPriv == nil {
+		if keys.X25519 == nil && keys.KEM == nil {
 			req.Plaintext = "[encrypted: no local encryption key]"
 			continue
 		}
-		plaintext, err := cryptoe2e.Decrypt(encPriv, cryptoe2e.EncryptedPayload{
+		plaintext, err := cryptoe2e.DecryptAny(keys, req.Encryption.Alg, cryptoe2e.EncryptedPayload{
 			Ciphertext:         req.Payload,
 			EphemeralPublicKey: req.Encryption.EphemeralPublicKey,
 			Nonce:              req.Encryption.Nonce,

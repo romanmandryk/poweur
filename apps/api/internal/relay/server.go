@@ -841,6 +841,10 @@ func (s *Server) handleMessagesPost(w http.ResponseWriter, r *http.Request) {
 			"messages must be end-to-end encrypted (alg, ephemeral_public_key, nonce required)")
 		return
 	}
+	if detail := checkSealShape(msg.Encryption.Alg, msg.Encryption.EphemeralPublicKey); detail != "" {
+		writeError(w, http.StatusBadRequest, "invalid_encryption", detail)
+		return
+	}
 	// Typed envelope extensions (E09-T3): shape checks and the reserved
 	// `sys.*` namespace. Cheap, plaintext, and ahead of signature
 	// verification — an envelope whose metadata carries a control character

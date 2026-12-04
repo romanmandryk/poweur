@@ -61,3 +61,24 @@ func DecodePublicKey(value string) ([]byte, error) {
 	}
 	return raw, nil
 }
+
+// DecryptKeys are what this identity opens messages with: its X25519 key and,
+// when it has one, its X-Wing seed (PCP-0012).
+type DecryptKeys struct {
+	X25519 []byte
+	KEM    []byte
+}
+
+// DecryptAny opens a message payload by its algorithm (an empty alg is v1,
+// as older senders wrote it). A v2 seal is never retried as v1.
+func DecryptAny(keys DecryptKeys, alg string, payload EncryptedPayload) ([]byte, error) {
+	return OpenAny(keys, alg, payload, idpkg.MessageSealDomain, nil)
+}
+
+// OpenAny is DecryptAny for any seal domain.
+func OpenAny(keys DecryptKeys, alg string, payload EncryptedPayload, domain string, context []byte) ([]byte, error) {
+	if alg == "" {
+		alg = idpkg.SealAlgorithm
+	}
+	return idpkg.OpenSealAny(alg, keys.X25519, keys.KEM, payload, domain, context)
+}

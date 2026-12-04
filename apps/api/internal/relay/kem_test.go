@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -167,5 +168,42 @@ func TestCheckDocumentKEM(t *testing.T) {
 	plainRaw, _ := json.Marshal(doc)
 	if _, _, ok := checkDocumentKEM(doc, plainRaw); !ok {
 		t.Fatal("rotation without any statement refused")
+	}
+}
+
+func TestCheckSealShape(t *testing.T) {
+	b64 := base64.RawURLEncoding.EncodeToString
+	if d := checkSealShape(idpkg.SealAlgorithm, "anything"); d != "" {
+		t.Fatalf("v1 checked: %s", d)
+	}
+	if d := checkSealShape(idpkg.SealAlgorithmV2, b64(make([]byte, idpkg.XWingCiphertextSize))); d != "" {
+		t.Fatalf("valid v2 refused: %s", d)
+	}
+	for _, bad := range []string{b64(make([]byte, 32)), b64(make([]byte, 1121)), "!!!"} {
+		if checkSealShape(idpkg.SealAlgorithmV2, bad) == "" {
+			t.Fatalf("bad v2 encapsulation accepted (%d chars)", len(bad))
+		}
+	}
+}
+
+// A v2 envelope whose encapsulation has the wrong length is refused before
+// anything else looks at it (PCP-0012 §5).
+func TestRelayRefusesMalformedV2Envelope(t *testing.T) {
+	_, ts := newTestRelay(t)
+	msg := Message{
+		ID: "msg_test_v2_shape", Sender: "alice.poweur.net", Recipient: "bob.example.org",
+		Timestamp: time.Now().UTC().Format(time.RFC3339), Payload: "AAAA", Signature: "x",
+		Encryption: &EncryptionMeta{Alg: idpkg.SealAlgorithmV2, EphemeralPublicKey: base64.RawURLEncoding.EncodeToString(make([]byte, 32)), Nonce: "AAAAAAAAAAAAAAAA"},
+	}
+	body, _ := json.Marshal(msg)
+	resp, err := http.Post(ts.URL+"/messages", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out ErrorResponse
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if resp.StatusCode != http.StatusBadRequest || out.Error != "invalid_encryption" {
+		t.Fatalf("got %d %s", resp.StatusCode, out.Error)
 	}
 }

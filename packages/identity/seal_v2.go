@@ -127,3 +127,44 @@ func sealV2AAD(th []byte, domain string, context []byte) []byte {
 	ad = append(ad, th...)
 	return append(ad, context...)
 }
+
+// RecipientKeys are what a sender seals to: the recipient's X25519 key and,
+// when its document carries a valid `kem` statement, its X-Wing key.
+type RecipientKeys struct {
+	X25519 []byte
+	KEM    []byte
+}
+
+// RecipientKeysOf extracts both keys from a verified document. An invalid
+// statement is treated as absent (PCP-0012 §3).
+func RecipientKeysOf(doc IdentityDocument) (RecipientKeys, error) {
+	var keys RecipientKeys
+	if doc.EncryptionPublicKey != "" {
+		x, err := ParseX25519PublicKey(doc.EncryptionPublicKey)
+		if err != nil {
+			return RecipientKeys{}, err
+		}
+		keys.X25519 = x
+	}
+	if kem, ok, err := doc.VerifiedKEMKey(); ok && err == nil {
+		keys.KEM = kem
+	}
+	return keys, nil
+}
+
+// PostQuantum reports whether the recipient advertises an X-Wing key.
+func (k RecipientKeys) PostQuantum() bool { return len(k.KEM) == XWingPublicKeySize }
+
+// SealFor seals with v2 when the recipient advertises an X-Wing key and with
+// v1 otherwise (PCP-0012 §4, rule 1), returning the algorithm used.
+func SealFor(keys RecipientKeys, plaintext []byte, domain string, context []byte) (string, SealedPayload, error) {
+	if keys.PostQuantum() {
+		p, err := SealV2(keys.KEM, plaintext, domain, context)
+		return SealAlgorithmV2, p, err
+	}
+	if len(keys.X25519) != 32 {
+		return "", SealedPayload{}, errors.New("recipient has no usable encryption key")
+	}
+	p, err := Seal(keys.X25519, plaintext, domain, context)
+	return SealAlgorithm, p, err
+}

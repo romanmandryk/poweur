@@ -358,6 +358,10 @@ func (s *Server) validateGroupEnvelope(w http.ResponseWriter, r *http.Request, g
 			"messages must be end-to-end encrypted (alg, ephemeral_public_key, nonce required)")
 		return false
 	}
+	if detail := checkSealShape(msg.Encryption.Alg, msg.Encryption.EphemeralPublicKey); detail != "" {
+		writeError(w, http.StatusBadRequest, "invalid_encryption", detail)
+		return false
+	}
 	if !validateEnvelopeExtensions(w, msg) {
 		return false
 	}

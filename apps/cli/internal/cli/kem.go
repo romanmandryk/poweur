@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/poweur/cli/internal/config"
+	cryptoe2e "github.com/poweur/cli/internal/crypto"
 	"github.com/poweur/cli/internal/identity"
 	idpkg "github.com/poweur/identity"
 )
@@ -154,4 +155,13 @@ func runIdentityKEM(args []string, stdout, stderr io.Writer) int {
 	}
 	human := fmt.Sprintf("post-quantum key %s for %s\noptional DNS commitment (own domains): %s\n", status, identityValue, kemDNSRecord(identityValue, kemPub))
 	return writeOutput(stdout, *jsonOut, output, human)
+}
+
+// loadDecryptKeys reads the identity's X25519 key and X-Wing seed, either of
+// which may be missing (nil). It never creates a KEM key.
+func loadDecryptKeys(keysDir, identityValue string) cryptoe2e.DecryptKeys {
+	var keys cryptoe2e.DecryptKeys
+	keys.X25519, _ = identity.LoadEncryptionPrivateKey(identity.EncryptionKeyPath(keysDir, identityValue))
+	keys.KEM, _ = identity.LoadKEMSeed(keysDir, identityValue)
+	return keys
 }

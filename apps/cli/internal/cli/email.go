@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/poweur/cli/internal/config"
+	cryptoe2e "github.com/poweur/cli/internal/crypto"
 	"github.com/poweur/cli/internal/identity"
 	idpkg "github.com/poweur/identity"
 )
@@ -685,13 +686,13 @@ func runEmailRead(args []string, stdout, stderr io.Writer) int {
 	}
 	m := found.Email
 	ctx := context.Background()
-	var encPriv []byte
+	var encPriv cryptoe2e.DecryptKeys
 	if *saveDir != "" || *rawOut != "" {
 		cfg, err := config.Load()
 		if err == nil {
-			encPriv, _ = identity.LoadEncryptionPrivateKey(identity.EncryptionKeyPath(cfg.KeysDir, store.identity))
+			encPriv = loadDecryptKeys(cfg.KeysDir, store.identity)
 		}
-		if encPriv == nil {
+		if encPriv.X25519 == nil && encPriv.KEM == nil {
 			fmt.Fprintln(stderr, "no local encryption key to open attachments with")
 			return 1
 		}
@@ -769,7 +770,7 @@ func joinAddresses(list []idpkg.EmailAddress) string {
 	return strings.Join(parts, ", ")
 }
 
-func attachmentBytes(ctx context.Context, encPriv []byte, a idpkg.EmailAttachment) ([]byte, error) {
+func attachmentBytes(ctx context.Context, encPriv cryptoe2e.DecryptKeys, a idpkg.EmailAttachment) ([]byte, error) {
 	if a.Data != "" {
 		return base64.StdEncoding.DecodeString(a.Data)
 	}
@@ -780,7 +781,7 @@ func attachmentBytes(ctx context.Context, encPriv []byte, a idpkg.EmailAttachmen
 }
 
 // fetchEmailBlob downloads a blob the bridge keeps for us and opens it.
-func fetchEmailBlob(ctx context.Context, encPriv []byte, ref idpkg.EmailBlobRef) ([]byte, error) {
+func fetchEmailBlob(ctx context.Context, encPriv cryptoe2e.DecryptKeys, ref idpkg.EmailBlobRef) ([]byte, error) {
 	if !strings.HasPrefix(ref.URL, "https://") && !strings.HasPrefix(ref.URL, "http://") {
 		return nil, errors.New("blob url must be http(s)")
 	}
@@ -799,11 +800,14 @@ func fetchEmailBlob(ctx context.Context, encPriv []byte, ref idpkg.EmailBlobRef)
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("blob fetch: HTTP %d", resp.StatusCode)
 	}
-	var sealed idpkg.SealedPayload
+	var sealed struct {
+		Alg string `json:"alg"` // empty for v1; v2 when we publish an X-Wing key (PCP-0012)
+		idpkg.SealedPayload
+	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*idpkg.MaxEmailBlobBytes)).Decode(&sealed); err != nil {
 		return nil, err
 	}
-	plain, err := idpkg.OpenSeal(encPriv, sealed, idpkg.EmailBlobSealDomain, idpkg.EmailBlobContext(ref.ID))
+	plain, err := cryptoe2e.OpenAny(encPriv, sealed.Alg, sealed.SealedPayload, idpkg.EmailBlobSealDomain, idpkg.EmailBlobContext(ref.ID))
 	if err != nil {
 		return nil, err
 	}

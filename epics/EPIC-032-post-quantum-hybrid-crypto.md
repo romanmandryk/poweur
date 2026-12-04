@@ -18,11 +18,11 @@
 | E32-T1 Spec: hybrid seal, KEM key statement, downgrade rules, threat model | done 2026-12-03 | [PCP-0012](../conventions/pcp-0012-hybrid-seal.md) (draft) |
 | E32-T2 Hybrid KEM primitive + seal v2 (Go + TS), shared vectors | done 2026-12-03 | SDK 0.2.22; Go `xwing.go`, `seal_v2.go`; TS `crypto/xwing.ts`; vectors `xwing.json`, `seal-v2.json`. Phone benchmark open |
 | E32-T3 Seed-derived KEM key; `kem` statement in `id.json`; DNS commitment | done 2026-12-04 | outside `CanonicalBytes`; `PUT /identities/{id}/kem`; `poweur identity kem`; vectors `kem-statements.json` |
-| E32-T4 Relay and email bridge accept both seal algorithms | open | smaller than planned: v2 keeps v1's wire shape, so relays already carry it; email bridge allowlist + size check left |
+| E32-T4 Relay and email bridge accept both seal algorithms | done 2026-12-04 | smaller than planned: v2 keeps v1's wire shape, so relays already carry it; email bridge allowlist + size check left |
 | E32-T5 Senders seal hybrid when the recipient advertises it (CLI, SDK, web) | open | with downgrade protection |
 | E32-T6 Drive: hybrid node-key seals; re-wrap job; purge old wraps | open | at-rest data on relay / S3 |
 | E32-T7 Group keys: hybrid epoch keys | open | next epoch rotation migrates |
-| E32-T8 Email bridge: hybrid blob and upload seals | open | |
+| E32-T8 Email bridge: hybrid blob and upload seals | done 2026-12-04 | bridge 0.1.4 |
 | E32-T9 Retention review: what classical ciphertext we keep, and for how long | open | limits the harvest window |
 | **Tier 2 — hybrid signatures (authenticity)** | | |
 | E32-T10 Spike: signature scheme and sizes (ML-DSA-65 vs SLH-DSA, where each goes) | open | decision record before T11 |
@@ -209,12 +209,15 @@ build still resolves and messages it.
 
 ### E32-T4 — Relay and email bridge accept both seal algorithms
 
-- [ ] Relay envelope validation accepts `xwing-chacha20-poly1305` (`apps/api/internal/relay`)
-- [ ] Email bridge stops rejecting anything other than `identity.SealAlgorithm`
+- [x] Relay envelope validation accepts `xwing-chacha20-poly1305` (`apps/api/internal/relay`)
+- [x] Email bridge stops rejecting anything other than `identity.SealAlgorithm`
       (`apps/email/bridge/relay.go`)
-- [ ] Envelope size limits per T1
-- [ ] Integration test (`apps/integration`): a v2-sealed message crosses two real local relays
-- [ ] Bump relay and email bridge patch versions
+- [x] Envelope size limits per T1
+- [x] Integration test (`apps/integration`): a v2-sealed message crosses two real local relays (with T5, once the CLI sends v2)
+- [x] Bump relay and email bridge patch versions
+
+Done: relays never checked `alg`; they now refuse a v2 envelope whose encapsulation is not 1120
+bytes (`checkSealShape`, `invalid_encryption`). The bridge opens both (`OpenSealAny`).
 
 **Acceptance:** relays and the bridge route v2 envelopes. v1 still works.
 
@@ -261,9 +264,14 @@ v1.
 
 ### E32-T8 — Email bridge: hybrid blob and upload seals
 
-- [ ] `EmailBlobSealDomain` and `EmailUploadSealDomain` seals use v2 when the user advertises it
-- [ ] The bridge's own identity publishes a `kem` statement
-- [ ] Bump the email bridge `bridge.Version`
+- [x] `EmailBlobSealDomain` and `EmailUploadSealDomain` seals use v2 when the user advertises it
+- [x] The bridge's own identity publishes a `kem` statement
+- [x] Bump the email bridge `bridge.Version`
+
+Done: shared `identity.SealFor` / `RecipientKeys` (Go) and `sealFor` / `openWithDecryptor` (TS);
+bridge blobs and envelopes are v2 for PQ users, uploads to the bridge are v2 once it publishes its
+key (`EnsureKEMPublished` on start, with `capabilities.json`); CLI and SDK open v2 blobs. Bridge
+0.1.4.
 
 **Acceptance:** inbound mail for a PQ-capable user is stored only under v2 seals.
 

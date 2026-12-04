@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"encoding/base64"
 	"net/http"
 	"strings"
 	"sync"
@@ -120,4 +121,22 @@ func checkDocumentKEM(doc idpkg.IdentityDocument, previous []byte) (code, detail
 		}
 	}
 	return "", "", true
+}
+
+// checkSealShape applies PCP-0012 §5: a seal v2 envelope's
+// ephemeral_public_key is the X-Wing encapsulation, exactly 1120 bytes. Other
+// algorithms are not checked here (v1 relays never did, and receivers reject
+// what they cannot open). Returns a reason, or "" when the shape is fine.
+func checkSealShape(alg, ephemeralPublicKey string) string {
+	if alg != idpkg.SealAlgorithmV2 {
+		return ""
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(ephemeralPublicKey)
+	if err != nil {
+		return "xwing-chacha20-poly1305: ephemeral_public_key is not base64url"
+	}
+	if len(raw) != idpkg.XWingCiphertextSize {
+		return "xwing-chacha20-poly1305: ephemeral_public_key must be 1120 bytes"
+	}
+	return ""
 }

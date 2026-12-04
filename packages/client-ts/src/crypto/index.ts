@@ -24,7 +24,8 @@ import {
 } from "../encoding.js";
 import { PoweurError } from "../errors.js";
 import { type SealDomain, validateSealDomain } from "./domains.js";
-import { SEAL_ALG_V2 as SEAL_ALG_V2_NAME, openSealV2WithDomain } from "./xwing.js";
+import { SEAL_ALG_V2 as SEAL_ALG_V2_NAME, openSealV2WithDomain, sealV2WithDomain } from "./xwing.js";
+import type { Decryptor } from "./keys.js";
 import { ENCRYPTION_ALG, type EncryptionMeta } from "../types.js";
 
 export { ENCRYPTION_ALG };
@@ -328,4 +329,42 @@ export function openSealAny(
     return openSealV2WithDomain(kemSeed, payload, domain, context);
   }
   throw new PoweurError("decrypt_failed", `unsupported seal algorithm "${alg}"`);
+}
+
+/** What a sender seals to: the X25519 key and, when advertised, the X-Wing key. */
+export interface RecipientKeys {
+  x25519?: Uint8Array | string | null;
+  kem?: Uint8Array | null;
+}
+
+/**
+ * Seal v2 when the recipient advertises an X-Wing key, v1 otherwise
+ * (PCP-0012 §4 rule 1). Twin of Go `SealFor`.
+ */
+export function sealFor(
+  keys: RecipientKeys,
+  plaintext: Uint8Array | string,
+  domain: SealDomain,
+  context: Uint8Array,
+): { alg: string; payload: SealedPayload } {
+  if (keys.kem && keys.kem.length === 1216) {
+    return { alg: SEAL_ALG_V2_NAME, payload: sealV2WithDomain(keys.kem, plaintext, domain, context) };
+  }
+  if (!keys.x25519) throw new PoweurError("invalid_argument", "recipient has no usable encryption key");
+  return { alg: ENCRYPTION_ALG, payload: sealWithDomain(keys.x25519, plaintext, domain, context) };
+}
+
+/** Open by algorithm with a Decryptor (X25519 key, and X-Wing seed when held). */
+export async function openWithDecryptor(
+  decryptor: Decryptor,
+  alg: string,
+  payload: SealedPayload,
+  domain: SealDomain,
+  context: Uint8Array,
+): Promise<Uint8Array> {
+  if (alg === SEAL_ALG_V2_NAME) {
+    if (!decryptor.kemSeedBytes) throw new PoweurError("decrypt_failed", "no x-wing key to open a post-quantum seal");
+    return openSealV2WithDomain(await decryptor.kemSeedBytes(), payload, domain, context);
+  }
+  return openSealAny(alg, await decryptor.privateKeyBytes(), undefined, payload, domain, context);
 }

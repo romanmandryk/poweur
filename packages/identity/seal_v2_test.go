@@ -138,3 +138,26 @@ func BenchmarkSealV1(b *testing.B) {
 		}
 	}
 }
+
+func TestSealForPicksByAdvertisedKey(t *testing.T) {
+	xPub, xPriv, _ := GenerateX25519Keypair()
+	kemPub, kemSeed, _ := GenerateXWingKeypair()
+
+	alg, p, err := SealFor(RecipientKeys{X25519: xPub}, []byte("hi"), MessageSealDomain, nil)
+	if err != nil || alg != SealAlgorithm {
+		t.Fatalf("classical: %s %v", alg, err)
+	}
+	if got, err := OpenSealAny(alg, xPriv, nil, p, MessageSealDomain, nil); err != nil || string(got) != "hi" {
+		t.Fatalf("open v1: %v", err)
+	}
+	alg, p, err = SealFor(RecipientKeys{X25519: xPub, KEM: kemPub}, []byte("hi"), MessageSealDomain, nil)
+	if err != nil || alg != SealAlgorithmV2 {
+		t.Fatalf("pq: %s %v", alg, err)
+	}
+	if got, err := OpenSealAny(alg, xPriv, kemSeed, p, MessageSealDomain, nil); err != nil || string(got) != "hi" {
+		t.Fatalf("open v2: %v", err)
+	}
+	if _, _, err := SealFor(RecipientKeys{}, []byte("hi"), MessageSealDomain, nil); err == nil {
+		t.Fatal("sealed to nobody")
+	}
+}

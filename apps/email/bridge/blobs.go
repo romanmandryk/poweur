@@ -73,17 +73,29 @@ func newFileID() string {
 
 func (b *Blobs) path(kind, id string) string { return filepath.Join(b.dir, kind+"s", id+".json") }
 
-// Put seals data to the recipient and stores it.
-func (b *Blobs) Put(ctx context.Context, recipient string, encKey, data []byte) (identity.EmailBlobRef, error) {
+// storedSeal is a blob or upload on disk. Alg is empty for v1 (the shape
+// before PCP-0012) and names v2 when the recipient advertises an X-Wing key.
+type storedSeal struct {
+	Alg string `json:"alg,omitempty"`
+	identity.SealedPayload
+}
+
+// Put seals data to the recipient and stores it: seal v2 when the recipient
+// advertises an X-Wing key (PCP-0012), v1 otherwise.
+func (b *Blobs) Put(ctx context.Context, recipient string, keys identity.RecipientKeys, data []byte) (identity.EmailBlobRef, error) {
 	if !b.Enabled() {
 		return identity.EmailBlobRef{}, errors.New("blobs need EMAIL_PUBLIC_URL")
 	}
 	id := newFileID()
-	sealed, err := identity.Seal(encKey, data, identity.EmailBlobSealDomain, identity.EmailBlobContext(id))
+	alg, sealed, err := identity.SealFor(keys, data, identity.EmailBlobSealDomain, identity.EmailBlobContext(id))
 	if err != nil {
 		return identity.EmailBlobRef{}, err
 	}
-	raw, _ := json.Marshal(sealed)
+	stored := storedSeal{SealedPayload: sealed}
+	if alg == identity.SealAlgorithmV2 {
+		stored.Alg = alg
+	}
+	raw, _ := json.Marshal(stored)
 	if err := os.WriteFile(b.path("blob", id), raw, 0o600); err != nil {
 		return identity.EmailBlobRef{}, err
 	}
@@ -210,7 +222,7 @@ func (b *Blobs) useNonce(key string) bool {
 }
 
 // TakeUpload opens an upload for owner's send and deletes it.
-func (b *Blobs) TakeUpload(ctx context.Context, owner, id string, encPriv []byte) ([]byte, error) {
+func (b *Blobs) TakeUpload(ctx context.Context, owner, id string, encPriv, kemSeed []byte) ([]byte, error) {
 	if !fileID.MatchString(id) {
 		return nil, errors.New("invalid upload id")
 	}
@@ -225,11 +237,15 @@ func (b *Blobs) TakeUpload(ctx context.Context, owner, id string, encPriv []byte
 	if err != nil {
 		return nil, err
 	}
-	var sealed identity.SealedPayload
+	var sealed storedSeal
 	if err := json.Unmarshal(raw, &sealed); err != nil {
 		return nil, err
 	}
-	return identity.OpenSeal(encPriv, sealed, identity.EmailUploadSealDomain, identity.EmailBlobContext(id))
+	alg := sealed.Alg
+	if alg == "" {
+		alg = identity.SealAlgorithm
+	}
+	return identity.OpenSealAny(alg, encPriv, kemSeed, sealed.SealedPayload, identity.EmailUploadSealDomain, identity.EmailBlobContext(id))
 }
 
 // DropUpload deletes an upload once its send went out.

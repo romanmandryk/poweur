@@ -163,7 +163,7 @@ func runAnon(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "no anonymous messages")
 		return 0
 	}
-	encPriv, _ := identity.LoadEncryptionPrivateKey(identity.EncryptionKeyPath(cfg.KeysDir, identityValue))
+	keys := loadDecryptKeys(cfg.KeysDir, identityValue)
 	// This queue drains like the inbox, so whatever opens is archived here or
 	// nowhere. Anonymous records keep an empty sender on purpose: the archive
 	// must not invent a name the relay could not verify.
@@ -171,8 +171,8 @@ func runAnon(args []string, stdout, stderr io.Writer) int {
 	for _, m := range messages {
 		display := "[encrypted: no local encryption key]"
 		opened := false
-		if encPriv != nil && m.Encryption != nil {
-			plaintext, err := cryptoe2e.Decrypt(encPriv, cryptoe2e.EncryptedPayload{
+		if (keys.X25519 != nil || keys.KEM != nil) && m.Encryption != nil {
+			plaintext, err := cryptoe2e.DecryptAny(keys, m.Encryption.Alg, cryptoe2e.EncryptedPayload{
 				Ciphertext:         m.Payload,
 				EphemeralPublicKey: m.Encryption.EphemeralPublicKey,
 				Nonce:              m.Encryption.Nonce,
