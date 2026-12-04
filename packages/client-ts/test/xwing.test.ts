@@ -54,6 +54,7 @@ const ALL_DOMAINS: SealDomain[] = [
   "poweur/group/key/v1",
   "poweur/email/blob/v1",
   "poweur/email/upload/v1",
+  "poweur/pairing/seed/v1",
 ];
 const ctxFor = (d: SealDomain) => (d === "poweur/msg/v1" ? new Uint8Array() : utf8(`ctx ${d}`));
 

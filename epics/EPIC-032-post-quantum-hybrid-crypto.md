@@ -35,7 +35,7 @@
 | E32-T16 TLS: assert hybrid key exchange on our endpoints | open | Go and Caddy already default to `X25519MLKEM768` |
 | E32-T17 Integration journeys and docs | open | throughout |
 | **Added 2026-12-03 after T2** | | |
-| E32-T18 Pairing: move the seed to a new device under X-Wing | open | the seed derives the KEM key, so a classical pairing undoes everything; ships with T3 |
+| E32-T18 Pairing: move the seed to a new device under X-Wing | done 2026-12-04 | the seed derives the KEM key, so a classical pairing undoes everything; ships with T3 |
 | E32-T19 Message history and read state on seal v2; re-wrap | open | `history.ts`, `history_drive.go`: self-seals at rest in the drive |
 
 **Order:** T1 → T2 → T3 + T18 (together) → T4 → T5 → T6–T8, T19 (parallel) → T9. T10 can start alongside T1;
@@ -361,13 +361,18 @@ the master seed with seal v1 to an ephemeral X25519 key and passes it through th
 derives every key, the T3 KEM key included, so one recorded pairing plus a later X25519 break
 opens every hybrid seal of that identity, past and future.
 
-- [ ] The new device's ephemeral key becomes an X-Wing keypair; the commitment and the short
+- [x] The new device's ephemeral key becomes an X-Wing keypair; the commitment and the short
       authentication string cover the X-Wing public key
-- [ ] The approver seals the seed with seal v2 (`poweur/pairing/seed/v1` context rules per
+- [x] The approver seals the seed with seal v2 (`poweur/pairing/seed/v1` context rules per
       PCP-0012)
-- [ ] Old devices that only offer an X25519 key: the approver refuses unless the user confirms a
+- [x] Old devices that only offer an X25519 key: the approver refuses unless the user confirms a
       classical transfer, and says why
-- [ ] Go and TS, shared vectors; CLI, SDK and web enrollment
+- [x] Go and TS, shared vectors; CLI, SDK and web enrollment
+
+Done: `SealPairingSeed` / `OpenPairingSeed` (Go), `sealPairingSeed` / `openPairingSeed` (TS),
+PCP-0012 §6; CLI `key approve --allow-classical`; web asks before sending to an older device.
+Integration: `TestINT_PQ_PairingRefusesClassicalWithoutConsent`; SDK relay tests check the
+delivered seal is v2.
 
 **Acceptance:** a pairing transcript contains no seal of the seed that X25519 alone opens.
 

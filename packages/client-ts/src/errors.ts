@@ -9,6 +9,7 @@ export type PoweurErrorCode =
   | "invalid_document"
   | "key_mismatch"
   | "pairing_mismatch"
+  | "classical_pairing"
   | "invalid_code"
   | "not_found"
   | "resolve_failed"

@@ -56,7 +56,7 @@ var helpTree = []cmdHelp{
 	}},
 	{Name: "key", Summary: "Recover, derive, back up and pair keys and devices", Subs: []subHelp{
 		{Name: "enroll", Usage: "<identity> " + relayFl + " [--label=<text>] [--wait]", Summary: "Pair THIS machine with an existing identity (shows a QR and a code)"},
-		{Name: "approve", Usage: "<pairing-link|code> [--use-identity=<id>] [--seed=<b64url|mnemonic>] [--sas=<digits>] [--no-wait] [--json]", Summary: "Approve another device that is enrolling"},
+		{Name: "approve", Usage: "<pairing-link|code> [--use-identity=<id>] [--seed=<b64url|mnemonic>] [--sas=<digits>] [--no-wait] [--allow-classical] [--json]", Summary: "Approve another device that is enrolling"},
 		{Name: "claim", Usage: "<identity> <code> [--json]", Summary: "Finish a pairing started without --wait"},
 		{Name: "ls", Aliases: []string{"list"}, Usage: "[--use-identity=<id>] " + relayFl + " [--json]", Summary: "List the keys and enrollments the relay holds"},
 		{Name: "recover", Usage: "<identity> --seed <b64url|mnemonic> " + relayFl + " [--parent-domain=<d>] [--json]", Summary: "Restore an identity on this machine from its seed"},

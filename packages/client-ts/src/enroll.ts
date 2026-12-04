@@ -21,17 +21,31 @@
  *
  * The relay is a blind letterbox: a commitment, nonces, a public key and a
  * sealed blob, none of which it can open.
+ *
+ * PCP-0012 §6 (EPIC-032 E32-T18): `K` is an X-Wing key (1216 bytes) and the
+ * seed travels under seal v2, bound to `C`. The seed derives every key, the
+ * post-quantum one included, so a pairing sealed with X25519 alone would hand
+ * all of it to whoever recorded the transcript and later breaks X25519. A
+ * device that offers a 32-byte X25519 key is an older build; the approver
+ * sends it the seed only when the person explicitly allows it.
  */
 
 import { canonicalEnrollAction } from "./canonical.js";
 import {
-  generateEncryptionKeypair,
   open as openSealed,
   seal,
   sha256Bytes,
   x25519PublicKey,
   type SealedPayload,
 } from "./crypto/index.js";
+import {
+  generateKEMKeypair,
+  openSealV2WithDomain,
+  SEAL_ALG_V2,
+  sealV2WithDomain,
+  XWING_PUBLIC_KEY_SIZE,
+  xwingPublicKey,
+} from "./crypto/xwing.js";
 import { identityKeysFromSeed, signerFor, type Signer } from "./crypto/keys.js";
 import { fromBase64, randomBytes, rfc3339, toBase64url, utf8 } from "./encoding.js";
 import { PoweurError } from "./errors.js";
@@ -92,9 +106,64 @@ function b64Len(value: string, bytes: number): boolean {
 
 /** Throws unless the revealed key and nonce open the commitment. */
 export function verifyPairingReveal(commitment: string, ephemeralPublicKey: string, commitNonce: string): void {
-  if (!b64Len(ephemeralPublicKey, 32) || !b64Len(commitNonce, 32) || pairingCommitment(ephemeralPublicKey, commitNonce) !== commitment) {
+  const keyOk = b64Len(ephemeralPublicKey, XWING_PUBLIC_KEY_SIZE) || b64Len(ephemeralPublicKey, 32);
+  if (!keyOk || !b64Len(commitNonce, 32) || pairingCommitment(ephemeralPublicKey, commitNonce) !== commitment) {
     throw new PoweurError("pairing_mismatch", "The new device's key does not match what it committed to. Do not approve.");
   }
+}
+
+/** Seal domain for a seed moving to a new device (PCP-0012 §6); context is `C`. */
+export const PAIRING_SEED_DOMAIN = "poweur/pairing/seed/v1";
+
+/** Is a revealed ephemeral key X-Wing (post-quantum) rather than X25519? */
+export function pairingKeyIsPostQuantum(ephemeralPublicKey: string): boolean {
+  return b64Len(ephemeralPublicKey, XWING_PUBLIC_KEY_SIZE);
+}
+
+/** v1 had no `alg` (camelCase SealedPayload); v2 names it. */
+interface PairingSealed extends SealedPayload {
+  alg?: string;
+}
+
+/**
+ * Seal the seed to a checked ephemeral key; returns the JSON to deliver.
+ * Twin of Go `SealPairingSeed`. An X25519-only (older) device gets the seed
+ * only with `allowClassical`.
+ */
+export function sealPairingSeed(ephemeralPublicKey: string, commitment: string, seed: Uint8Array, allowClassical = false): string {
+  if (pairingKeyIsPostQuantum(ephemeralPublicKey)) {
+    const sealed = sealV2WithDomain(fromBase64(ephemeralPublicKey), seed, PAIRING_SEED_DOMAIN, utf8(commitment));
+    return JSON.stringify({ alg: SEAL_ALG_V2, ...sealed });
+  }
+  if (!b64Len(ephemeralPublicKey, 32)) throw new PoweurError("pairing_mismatch", "the new device's key has an unknown size");
+  if (!allowClassical) {
+    throw new PoweurError(
+      "classical_pairing",
+      "The new device runs an older app that only supports classical (non-post-quantum) pairing. Update it, or approve a classical transfer explicitly.",
+    );
+  }
+  return JSON.stringify(seal(ephemeralPublicKey, seed));
+}
+
+/** Open a delivered seed. A device that offered X-Wing accepts only seal v2. */
+export function openPairingSeed(sealedJson: string, commitment: string, ephemeralPrivateKey: Uint8Array, postQuantum: boolean): Uint8Array {
+  let payload: PairingSealed;
+  try {
+    payload = JSON.parse(sealedJson) as PairingSealed;
+  } catch {
+    throw new PoweurError("decrypt_failed", "sealed payload is not valid JSON");
+  }
+  let seed: Uint8Array;
+  if (postQuantum) {
+    if (payload.alg !== SEAL_ALG_V2) throw new PoweurError("decrypt_failed", `expected a post-quantum seal, got "${payload.alg ?? "x25519"}"`);
+    seed = openSealV2WithDomain(ephemeralPrivateKey, payload, PAIRING_SEED_DOMAIN, utf8(commitment));
+  } else if (!payload.alg || payload.alg === "x25519-chacha20-poly1305") {
+    seed = openSealed(ephemeralPrivateKey, payload);
+  } else {
+    throw new PoweurError("decrypt_failed", `unsupported seal "${payload.alg}"`);
+  }
+  if (seed.length !== 32) throw new PoweurError("decrypt_failed", `expected a 32-byte seed, got ${seed.length}`);
+  return seed;
 }
 
 /**
@@ -154,10 +223,13 @@ export interface EnrollSession {
   claimToken: string;
   commitment: string;
   expiresAt: string;
+  /** X-Wing seed (32 bytes) when `postQuantum`, else an X25519 private key. */
   ephemeralPrivateKey: Uint8Array;
   ephemeralPublicKey: string;
   commitNonce: string;
   revealed: boolean;
+  /** PCP-0012: the ephemeral key is X-Wing. Absent on sessions saved by older builds. */
+  postQuantum?: boolean;
 }
 
 /** Where the new device's side is. */
@@ -181,7 +253,7 @@ export interface ApproverSession {
 /** What the approver waits for: the reveal, checked, with its digits. */
 export type ApproverStep =
   | { state: "waiting" }
-  | { state: "revealed"; ephemeralPublicKey: string; sas: string };
+  | { state: "revealed"; ephemeralPublicKey: string; sas: string; postQuantum: boolean };
 
 interface FetchResponse {
   rendezvous_id: string;
@@ -211,7 +283,7 @@ export class EnrollApi {
    * caps concurrent offers per identity.
    */
   async offer(identity: string, label?: string): Promise<EnrollSession> {
-    const keypair = generateEncryptionKeypair();
+    const keypair = generateKEMKeypair();
     const ephemeralPublicKey = toBase64url(keypair.publicKey);
     const commitNonce = toBase64url(randomBytes(32));
     const commitment = pairingCommitment(ephemeralPublicKey, commitNonce);
@@ -226,10 +298,11 @@ export class EnrollApi {
       claimToken: offer.claim_token,
       commitment,
       expiresAt: offer.expires_at,
-      ephemeralPrivateKey: keypair.privateKey,
+      ephemeralPrivateKey: keypair.seed,
       ephemeralPublicKey,
       commitNonce,
       revealed: false,
+      postQuantum: true,
     };
   }
 
@@ -246,14 +319,7 @@ export class EnrollApi {
     });
     if (poll.state === "offered") return { state: "offered" };
     if (poll.state === "delivered") {
-      let payload: SealedPayload;
-      try {
-        payload = JSON.parse(poll.sealed ?? "") as SealedPayload;
-      } catch {
-        throw new PoweurError("decrypt_failed", "sealed payload is not valid JSON");
-      }
-      const seed = openSealed(session.ephemeralPrivateKey, payload);
-      if (seed.length !== 32) throw new PoweurError("decrypt_failed", `expected a 32-byte seed, got ${seed.length}`);
+      const seed = openPairingSeed(poll.sealed ?? "", session.commitment, session.ephemeralPrivateKey, session.postQuantum ?? false);
       return { state: "delivered", seed };
     }
     if (!session.revealed) {
@@ -343,22 +409,28 @@ export class EnrollApi {
       state: "revealed",
       ephemeralPublicKey: got.ephemeral_public_key,
       sas: pairingSas(session.commitment, got.ephemeral_public_key, got.commit_nonce, session.approverNonce),
+      postQuantum: pairingKeyIsPostQuantum(got.ephemeral_public_key),
     };
   }
 
-  /** **Approving device.** Seal the seed to the checked key and deliver it. */
+  /**
+   * **Approving device.** Seal the seed to the checked key and deliver it:
+   * seal v2 for an X-Wing key. An older device's X25519 key throws
+   * `classical_pairing` unless `allowClassical` (the person said yes).
+   */
   async approve(
     signer: Signer,
     identity: string,
     session: ApproverSession,
     revealed: Extract<ApproverStep, { state: "revealed" }>,
     seed: Uint8Array,
+    options: { allowClassical?: boolean } = {},
   ): Promise<void> {
-    const sealed = seal(revealed.ephemeralPublicKey, seed);
+    const sealed = sealPairingSeed(revealed.ephemeralPublicKey, session.commitment, seed, options.allowClassical ?? false);
     await this.#relay.request({
       method: "POST",
       path: `${this.#base(identity, session.code)}/deliver`,
-      body: { ...(await this.#signed(signer, "enroll-deliver", identity, session.code)), sealed: JSON.stringify(sealed) },
+      body: { ...(await this.#signed(signer, "enroll-deliver", identity, session.code)), sealed },
       allowStatus: [204],
     });
   }
@@ -383,7 +455,11 @@ export class EnrollApi {
   }
 }
 
-/** Public key for an ephemeral private key — for callers rebuilding a session. */
-export function ephemeralPublicKeyOf(privateKey: Uint8Array): string {
-  return toBase64url(x25519PublicKey(privateKey));
+/**
+ * Public key for an ephemeral private key — for callers rebuilding a session.
+ * `postQuantum` says the private key is an X-Wing seed (sessions from this
+ * build); older saved sessions hold an X25519 key.
+ */
+export function ephemeralPublicKeyOf(privateKey: Uint8Array, postQuantum = false): string {
+  return toBase64url(postQuantum ? xwingPublicKey(privateKey) : x25519PublicKey(privateKey));
 }

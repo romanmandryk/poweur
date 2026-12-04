@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { generateEncryptionKeypair } from "../src/crypto/index.js";
 import { identityKeysFromSeed, signerFor, type Signer } from "../src/crypto/keys.js";
 import { newSeed } from "../src/crypto/seed.js";
-import { randomBytes, toBase64url } from "../src/encoding.js";
+import { fromBase64, randomBytes, toBase64url } from "../src/encoding.js";
 import {
   EnrollApi,
   formatShortCode,
@@ -26,6 +26,15 @@ import { RelayClient, type RequestOptions } from "../src/http.js";
 import { createIdentity, IdentityApi } from "../src/identity.js";
 import { uniqueIdentity } from "./helpers/identities.js";
 import { startRelay, type RunningRelay } from "./helpers/relay.js";
+
+/** A relay client that keeps every request body it sends. */
+class RecordingRelay extends RelayClient {
+  bodies: any[] = [];
+  override async request<T>(options: RequestOptions): Promise<T> {
+    this.bodies.push(options.body);
+    return super.request<T>(options);
+  }
+}
 
 /** A relay client that rewrites what the approver is told. */
 class TamperingRelay extends RelayClient {
@@ -107,6 +116,59 @@ describe("device pairing v2 ↔ real relay", () => {
     expect(newSide).toEqual({ state: "scan" });
     if (approverSide.state !== "revealed") throw new Error("not revealed");
     await api.approve(signer, identity, approver, approverSide, seed);
+    const done = await api.step(identity, session);
+    expect(done.state === "delivered" && toBase64url(done.seed)).toBe(toBase64url(seed));
+  });
+
+  // EPIC-032 E32-T18: the seed never crosses under X25519 alone.
+  it("seals the seed with X-Wing (seal v2), bound to the commitment", async () => {
+    const { identity, signer, seed } = await newParty();
+    const session = await api.offer(identity);
+    expect(session.postQuantum).toBe(true);
+    expect(fromBase64(session.ephemeralPublicKey)).toHaveLength(1216);
+    const recorder = new RecordingRelay(relay.baseUrl);
+    const via = new EnrollApi(recorder);
+    const approver = await via.begin(signer, identity, session.rendezvousId);
+    const { approverSide } = await revealed(identity, session, signer, approver, via);
+    if (approverSide.state !== "revealed") throw new Error("not revealed");
+    expect(approverSide.postQuantum).toBe(true);
+    await via.approve(signer, identity, approver, approverSide, seed);
+    const delivered = recorder.bodies.find((b) => typeof b?.sealed === "string");
+    expect(JSON.parse(delivered.sealed).alg).toBe("xwing-chacha20-poly1305");
+    const done = await api.step(identity, session);
+    expect(done.state === "delivered" && toBase64url(done.seed)).toBe(toBase64url(seed));
+  });
+
+  it("sends to an older X25519-only device only when the person allows it", async () => {
+    const { identity, signer, seed } = await newParty();
+    // What a pre-PCP-0012 build offers: a 32-byte X25519 key.
+    const keypair = generateEncryptionKeypair();
+    const ephemeralPublicKey = toBase64url(keypair.publicKey);
+    const commitNonce = toBase64url(randomBytes(32));
+    const commitment = pairingCommitment(ephemeralPublicKey, commitNonce);
+    const raw = new RelayClient(relay.baseUrl);
+    const offer = await raw.request<{ rendezvous_id: string; claim_token: string; expires_at: string }>({
+      method: "POST",
+      path: `/identities/${encodeURIComponent(identity)}/enroll/offer`,
+      body: { commitment },
+      allowStatus: [201],
+    });
+    const session: EnrollSession = {
+      rendezvousId: offer.rendezvous_id,
+      claimToken: offer.claim_token,
+      commitment,
+      expiresAt: offer.expires_at,
+      ephemeralPrivateKey: keypair.privateKey,
+      ephemeralPublicKey,
+      commitNonce,
+      revealed: false,
+    };
+    const approver = await api.begin(signer, identity, session.rendezvousId);
+    const { approverSide } = await revealed(identity, session, signer, approver);
+    if (approverSide.state !== "revealed") throw new Error("not revealed");
+    expect(approverSide.postQuantum).toBe(false);
+    await expect(api.approve(signer, identity, approver, approverSide, seed)).rejects.toMatchObject({ code: "classical_pairing" });
+    await api.approve(signer, identity, approver, approverSide, seed, { allowClassical: true });
     const done = await api.step(identity, session);
     expect(done.state === "delivered" && toBase64url(done.seed)).toBe(toBase64url(seed));
   });

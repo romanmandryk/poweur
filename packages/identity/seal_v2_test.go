@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-var allSealDomains = []string{MessageSealDomain, DriveSealDomain, DriveNameDomain, DriveRecordDomain, GroupKeyDomain, EmailBlobSealDomain, EmailUploadSealDomain}
+var allSealDomains = []string{MessageSealDomain, DriveSealDomain, DriveNameDomain, DriveRecordDomain, GroupKeyDomain, EmailBlobSealDomain, EmailUploadSealDomain, PairingSeedDomain}
 
 func contextFor(domain string) []byte {
 	if domain == MessageSealDomain {

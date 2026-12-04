@@ -164,6 +164,9 @@ const (
 	DriveSealDomain   = "poweur/drive/seal/v1"
 	DriveNameDomain   = "poweur/drive/name/v1"
 	DriveRecordDomain = "poweur/drive/record/v1"
+	// PairingSeedDomain seals a master seed to a new device (PCP-0012 §6);
+	// the context is the pairing commitment.
+	PairingSeedDomain = "poweur/pairing/seed/v1"
 )
 
 func validateSealDomain(domain string, context []byte) error {
@@ -172,7 +175,7 @@ func validateSealDomain(domain string, context []byte) error {
 		if len(context) != 0 {
 			return errors.New("message seals do not accept extra context")
 		}
-	case DriveSealDomain, DriveNameDomain, DriveRecordDomain, GroupKeyDomain, EmailBlobSealDomain, EmailUploadSealDomain:
+	case DriveSealDomain, DriveNameDomain, DriveRecordDomain, GroupKeyDomain, EmailBlobSealDomain, EmailUploadSealDomain, PairingSeedDomain:
 		if len(context) == 0 {
 			return errors.New("this seal domain requires context")
 		}

@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import { formatShortCode, pairingAppLink, parsePairingLink, type ApproverSession, type ApproverStep } from "@poweur/client";
 import { CircleCheck, Laptop, ScanLine, ShieldAlert } from "lucide-react";
 import { enrollApiForJoin } from "../actions/identity";
+import { askConfirm } from "../components/Dialogs";
 import { activeClient } from "../actions/relay";
 import { getUnlockedKeys, loadIdentityRecord } from "../lib/storage.js";
 import { fromBase64url } from "../lib/vault.js";
@@ -132,7 +133,25 @@ export function PairDevice() {
     const keys: any = getUnlockedKeys();
     if (!client || !identity || !keys?.seed) return;
     try {
-      await live.current.enroll.approve(client.signer, identity, phase.session, phase.step, fromBase64url(keys.seed));
+      // PCP-0012 §6: an older app on the new device can only take the seed
+      // under classical (X25519) encryption. Say so, and send only on a yes.
+      let allowClassical = false;
+      if (!phase.step.postQuantum) {
+        allowClassical = await askConfirm({
+          title: "Older app on the new device",
+          message: (
+            <p>
+              {phase.session.label || "The new device"} runs an older version of Poweur that cannot receive your keys with post-quantum
+              encryption. Someone who records this transfer could read your keys if that older encryption is broken later. Updating the
+              app on the new device first is safer.
+            </p>
+          ),
+          confirmLabel: "Send anyway",
+          confirmId: "pair-confirm-classical",
+        });
+        if (!allowClassical) return;
+      }
+      await live.current.enroll.approve(client.signer, identity, phase.session, phase.step, fromBase64url(keys.seed), { allowClassical });
       setPhase({ kind: "done" });
     } catch (error) {
       toast((error as Error).message, "error", 8000);

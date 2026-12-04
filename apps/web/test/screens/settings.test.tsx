@@ -82,7 +82,7 @@ beforeEach(() => {
     begin: vi.fn(async (_signer: unknown, _identity: string, input: string) => ({
       code: "K7QM4XP2", mode: input.includes("#pair=") ? "scan" : "compare", approverNonce: "n", commitment: "c", label: "New phone",
     })),
-    wait: vi.fn(async () => ({ state: "revealed", ephemeralPublicKey: "k", sas: "482913" })),
+    wait: vi.fn(async () => ({ state: "revealed", ephemeralPublicKey: "k", sas: "482913", postQuantum: true })),
     approve: vi.fn(async () => {}),
   };
   saveIdentityRecord(ME, {
@@ -324,6 +324,25 @@ describe("Settings destination (E21-T11)", () => {
     fireEvent.click($("#btn-pair-approve")!);
     await waitFor(() => expect(holder.enroll.approve).toHaveBeenCalled());
     expect($("#pair-done")!.textContent).toContain("Keys sent");
+  });
+
+  it("an older device gets the keys only after the classical-transfer warning is accepted", async () => {
+    holder.enroll.wait.mockResolvedValueOnce({ state: "revealed", ephemeralPublicKey: "k", sas: "482913", postQuantum: false } as any);
+    render(<App />);
+    fireEvent.click($("#row-keys-devices")!);
+    await waitFor(() => expect($("#btn-enroll-device")).toBeTruthy());
+    fireEvent.click($("#btn-enroll-device")!);
+    await waitFor(() => expect($("#pair-code")).toBeTruthy());
+    fireEvent.change($("#pair-code")!, { target: { value: "K7QM-4XP2" } });
+    await waitFor(() => expect($("#pair-sas")).toBeTruthy());
+
+    fireEvent.click($("#btn-pair-approve")!);
+    await waitFor(() => expect($("#pair-confirm-classical")).toBeTruthy());
+    expect(document.body.textContent).toContain("older version of Poweur");
+    expect(holder.enroll.approve).not.toHaveBeenCalled();
+    fireEvent.click($("#pair-confirm-classical")!);
+    await waitFor(() => expect(holder.enroll.approve).toHaveBeenCalled());
+    expect(holder.enroll.approve.mock.calls.at(-1)?.at(-1)).toEqual({ allowClassical: true });
   });
 
   it("a code nobody is waiting with is refused rather than half-approved", async () => {
