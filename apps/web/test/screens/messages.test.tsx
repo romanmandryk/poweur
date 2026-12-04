@@ -229,6 +229,17 @@ describe("Conversation view (E15-T13)", () => {
     await waitFor(() => expect(useUi.getState().toasts.some((t: any) => /Could not open the attachment/.test(t.message))).toBe(true));
   });
 
+  it("marks a conversation with a post-quantum contact, and only then (EPIC-032)", () => {
+    openWith([inbound(BOB, "hi", 1)]);
+    useData.setState((state) => ({ contacts: { ...state.contacts, list: [{ identity: BOB, state: "accepted" }] } }));
+    const { unmount } = render(<App />);
+    expect($("#thread-pq")).toBeNull();
+    unmount();
+    useData.setState((state) => ({ contacts: { ...state.contacts, list: [{ identity: BOB, state: "accepted", pq: true }] } }));
+    render(<App />);
+    expect($("#thread-pq")!.getAttribute("aria-label")).toBe("Post-quantum protected");
+  });
+
   it("back leaves the conversation", () => {
     openWith([]);
     render(<App />);

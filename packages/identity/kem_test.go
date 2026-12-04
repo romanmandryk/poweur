@@ -298,3 +298,37 @@ func TestVectors_KEMStatements(t *testing.T) {
 	}
 	WriteVectors(t, vectorsDir, "kem-statements", out)
 }
+
+func TestAdoptKEMStatement(t *testing.T) {
+	doc, signPriv, kemPub, _ := kemFixture(t, "alice.test")
+	st, err := NewKEMStatement("alice.test", kemPub, kemFixedTime, signPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayCopy := doc
+	relayCopy.KEM = &st
+	dnsOnly := IdentityDocument{Identity: "alice.test", PublicKey: doc.PublicKey, EncryptionPublicKey: doc.EncryptionPublicKey}
+
+	got, ok := AdoptKEMStatement(dnsOnly, relayCopy, "")
+	if !ok || got.KEM == nil {
+		t.Fatal("valid statement not adopted")
+	}
+	if _, ok := AdoptKEMStatement(dnsOnly, relayCopy, KEMKeyHash(kemPub)); !ok {
+		t.Fatal("statement matching the DNS commitment not adopted")
+	}
+	if _, ok := AdoptKEMStatement(dnsOnly, relayCopy, KEMKeyHash([]byte("other"))); ok {
+		t.Fatal("statement contradicting the DNS commitment adopted")
+	}
+	otherKey := dnsOnly
+	_, otherPriv, _ := ed25519.GenerateKey(nil)
+	otherKey.PublicKey = FormatEd25519PublicKey(otherPriv.Public().(ed25519.PublicKey))
+	if _, ok := AdoptKEMStatement(otherKey, relayCopy, ""); ok {
+		t.Fatal("statement from a copy with a different identity key adopted")
+	}
+	forged := relayCopy
+	forgedSt, _ := NewKEMStatement("alice.test", kemPub, kemFixedTime, otherPriv)
+	forged.KEM = &forgedSt
+	if _, ok := AdoptKEMStatement(dnsOnly, forged, ""); ok {
+		t.Fatal("statement signed by another key adopted")
+	}
+}

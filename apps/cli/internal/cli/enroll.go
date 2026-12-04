@@ -332,7 +332,7 @@ func stepNewDevice(p *newDevicePairing) (status, sas string, seed []byte, err er
 		if err != nil {
 			return "", "", nil, err
 		}
-		seed, err := idpkg.OpenPairingSeed(poll.Sealed, p.Commitment, priv, p.PostQuantum)
+		seed, err := idpkg.OpenPairingSeed(poll.Sealed, p.Commitment, priv, p.PostQuantum || idpkg.PairingKeyIsPostQuantum(p.PublicKey))
 		return "", "", seed, err
 	}
 	// The approver has contributed its nonce: only now reveal the key.

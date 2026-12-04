@@ -10,6 +10,8 @@ export type PoweurErrorCode =
   | "key_mismatch"
   | "pairing_mismatch"
   | "classical_pairing"
+  | "pq_downgrade"
+  | "pq_required"
   | "invalid_code"
   | "not_found"
   | "resolve_failed"

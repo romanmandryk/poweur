@@ -38,7 +38,7 @@ type anonChallengeEnvelope struct {
 // recipient requires one.
 func runSendAnon(cfg config.Config, recipient, plaintext string, jsonOut bool, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	recipientEncPub, err := identity.LookupEncryptionKey(ctx, recipient)
+	recipientEncPub, resolved, err := identity.LookupEncryptionKeyCached(ctx, recipient)
 	cancel()
 	if err != nil {
 		fmt.Fprintf(stderr, "cannot look up recipient encryption key for %s: %v\n", recipient, err)
@@ -48,7 +48,7 @@ func runSendAnon(cfg config.Config, recipient, plaintext string, jsonOut bool, s
 		fmt.Fprintf(stderr, "recipient %s has no published encryption key; anonymous messages must still be encrypted\n", recipient)
 		return 1
 	}
-	sealed, err := cryptoe2e.Encrypt(recipientEncPub, []byte(plaintext))
+	sealAlg, sealed, err := cryptoe2e.EncryptFor(cryptoe2e.RecipientKeysFor(recipientEncPub, recipientDocument(context.Background(), cfg, recipient, resolved)), []byte(plaintext))
 	if err != nil {
 		fmt.Fprintln(stderr, "encrypt:", err)
 		return 1
@@ -66,7 +66,7 @@ func runSendAnon(cfg config.Config, recipient, plaintext string, jsonOut bool, s
 		"timestamp": time.Now().UTC().Format(time.RFC3339),
 		"payload":   sealed.Ciphertext,
 		"encryption": map[string]string{
-			"alg":                  cryptoe2e.AlgName,
+			"alg":                  sealAlg,
 			"ephemeral_public_key": sealed.EphemeralPublicKey,
 			"nonce":                sealed.Nonce,
 		},

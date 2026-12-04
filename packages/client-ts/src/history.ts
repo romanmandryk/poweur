@@ -24,7 +24,7 @@
  * path. There is no merge to get wrong.
  */
 
-import { open, seal, sha256Bytes } from "./crypto/index.js";
+import { openWithDecryptor, parseXWingPublicKey, sealFor, sha256Bytes } from "./crypto/index.js";
 import type { Decryptor } from "./crypto/keys.js";
 import { PADDING_BUCKET } from "./drive/crypto.js";
 import type { AuthorCursors, DriveFiles, OpenFile } from "./drive/files.js";
@@ -437,12 +437,21 @@ export class MessageHistory {
     this.#files = files;
   }
 
-  /** Seal a document to the owner's own encryption key. */
+  /**
+   * Seal a document to the owner's own keys: seal v2 to the X-Wing key when
+   * this identity has one (PCP-0012, EPIC-032 E32-T19), else v1.
+   */
   async seal(doc: unknown): Promise<string> {
-    const sealed = seal(this.#decryptor.encryptionPublicKey, JSON.stringify(doc));
+    const kem = this.#decryptor.kemPublicKey ? parseXWingPublicKey(this.#decryptor.kemPublicKey) : null;
+    const { alg, payload: sealed } = sealFor(
+      { x25519: this.#decryptor.encryptionPublicKey.replace(/^x25519:/, ""), kem },
+      JSON.stringify(doc),
+      "poweur/msg/v1",
+      new Uint8Array(),
+    );
     const envelope: SealedDocument = {
       version: HISTORY_VERSION,
-      alg: ENCRYPTION_ALG,
+      alg,
       ephemeral_public_key: sealed.ephemeralPublicKey,
       nonce: sealed.nonce,
       ciphertext: sealed.ciphertext,
@@ -453,11 +462,11 @@ export class MessageHistory {
   /** Open a document sealed with `seal`. */
   async open<T>(raw: string): Promise<T> {
     const doc = parseSealedDocument(raw);
-    const plaintext = open(await this.#decryptor.privateKeyBytes(), {
+    const plaintext = await openWithDecryptor(this.#decryptor, doc.alg || ENCRYPTION_ALG, {
       ciphertext: doc.ciphertext,
       ephemeralPublicKey: doc.ephemeral_public_key,
       nonce: doc.nonce,
-    });
+    }, "poweur/msg/v1", new Uint8Array());
     return JSON.parse(fromUtf8(plaintext)) as T;
   }
 

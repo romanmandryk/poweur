@@ -148,8 +148,12 @@ poweur-kemhash=<base64url SHA-256 of the 1216 raw key bytes>
 
 If the record exists and the web document's valid statement does not match it, resolution fails
 closed, as PCP-0002 already does for signing and encryption keys. If the record is absent, the
-web value stands. A resolution that has only DNS (web down) has no KEM key; clients then use the
-last-known-good document (EPIC-029 identity store), and otherwise follow the downgrade rules.
+web value stands. A resolution that has only DNS has no KEM key. Clients then use the
+last-known-good document (EPIC-029 identity store); failing that they MAY fetch the identity's
+document from the relay DNS names (`GET /identities/{id}`) and take its statement only when it
+names the same identity key DNS returned, verifies against it, and matches `poweur-kemhash` when
+DNS has one. A relay can withhold a statement this way, but not forge one. Otherwise clients
+follow the downgrade rules.
 
 ## 4. Choosing v1 or v2, and downgrades
 
@@ -158,14 +162,23 @@ last-known-good document (EPIC-029 identity store), and otherwise follow the dow
 1. If the recipient's document (fresh or last-known-good) has a valid `kem` statement, the
    sender MUST seal v2.
 2. If it has none, the sender seals v1, **unless** the sender's contacts mark the recipient
-   `pq` (below). In that case the sender MUST NOT seal v1. It keeps the message in its outbox
-   and tells the user the recipient's post-quantum key is missing.
-3. A sender whose own policy says `require_pq` never seals v1.
+   `pq` (below). In that case the sender MUST NOT seal v1 on its own. It refuses the send and
+   tells the user the recipient's post-quantum key is missing; only an explicit choice by the
+   user (CLI `--accept-new-key`, the web's "Send without post-quantum" dialog, SDK
+   `checkPQPin(id, { acceptDowngrade: true })`) clears the `pq` flag and lets v1 through.
+3. A sender MAY offer a per-send "post-quantum only" switch (SDK `send(..., { requirePQ: true })`)
+   that refuses v1 outright.
 
 **Contacts (PCP-0004).** A contact entry gains `pq: true` the first time the client verifies a
 `kem` statement for that identity. Only the user clears it, explicitly. A later document without
 a statement, or with an invalid one, is a downgrade: clients warn, and under rule 2 they refuse
 to send.
+
+The entry also records `pinned_kem_key: "sha256:<base64url SHA-256 of the 1216 key bytes>"` (the
+`poweur-kemhash` value). A different X-Wing key under a valid statement is re-pinned with a note
+to the user, not refused: the statement is signed by the identity key, and the signing-key pin
+(PCP-0004) already holds that key to account. `pinned_pq_sig_key` is reserved for the
+post-quantum signing key of Tier 2 (EPIC-032 T11).
 
 **Receivers.** Receivers open both v1 and v2. They MAY mark v1 messages "not post-quantum
 protected" in the UI.

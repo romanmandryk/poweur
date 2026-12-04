@@ -207,6 +207,10 @@ func (s *Server) handleAnonMessage(w http.ResponseWriter, r *http.Request, msg M
 		return
 	}
 	anon := *policy.Anonymous
+	if !policy.AdmitsSeal(msg.Encryption.Alg) {
+		writeError(w, http.StatusUnprocessableEntity, "pq_required", pqRequiredDetail)
+		return
+	}
 
 	if len(msg.Payload) > anon.EffectiveMaxBytes() {
 		writeError(w, http.StatusRequestEntityTooLarge, "anon_too_large", "anonymous message exceeds the recipient's size limit")

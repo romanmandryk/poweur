@@ -19,7 +19,7 @@
 | E32-T2 Hybrid KEM primitive + seal v2 (Go + TS), shared vectors | done 2026-12-03 | SDK 0.2.22; Go `xwing.go`, `seal_v2.go`; TS `crypto/xwing.ts`; vectors `xwing.json`, `seal-v2.json`. Phone benchmark open |
 | E32-T3 Seed-derived KEM key; `kem` statement in `id.json`; DNS commitment | done 2026-12-04 | outside `CanonicalBytes`; `PUT /identities/{id}/kem`; `poweur identity kem`; vectors `kem-statements.json` |
 | E32-T4 Relay and email bridge accept both seal algorithms | done 2026-12-04 | smaller than planned: v2 keeps v1's wire shape, so relays already carry it; email bridge allowlist + size check left |
-| E32-T5 Senders seal hybrid when the recipient advertises it (CLI, SDK, web) | open | with downgrade protection |
+| E32-T5 Senders seal hybrid when the recipient advertises it (CLI, SDK, web) | done 2026-12-04 | every send path picks v2 from a verified statement; DNS-only identities take it from their relay; `require_pq` on relay; OpenClaw 0.1.4 |
 | E32-T6 Drive: hybrid node-key seals; re-wrap job; purge old wraps | open | at-rest data on relay / S3 |
 | E32-T7 Group keys: hybrid epoch keys | open | next epoch rotation migrates |
 | E32-T8 Email bridge: hybrid blob and upload seals | done 2026-12-04 | bridge 0.1.4 |
@@ -28,7 +28,7 @@
 | E32-T10 Spike: signature scheme and sizes (ML-DSA-65 vs SLH-DSA, where each goes) | open | decision record before T11 |
 | E32-T11 Identity document v2: hybrid-signed canonical form | open | v1 kept for old verifiers during transition |
 | E32-T12 Hybrid signatures on envelopes, session proofs and sign-in | open | per T10's decision |
-| E32-T13 Contacts: pin the PQ keys; refuse downgrade for PQ-capable contacts | open | PCP-0004 |
+| E32-T13 Contacts: pin the PQ keys; refuse downgrade for PQ-capable contacts | done 2026-12-04 | `pq` / `pinned_kem_key`; refused unless the user accepts (CLI `--accept-new-key`, web dialog, SDK `acceptDowngrade`) |
 | **Tier 3 — edges** | | |
 | E32-T14 Web Push: keep message content out of push payloads | open | P-256 is fixed by RFC 8291 |
 | E32-T15 OAuth bridge: RSA-3072 now; add a PQ or P-384 signing alg when clients support it | open | |
@@ -223,17 +223,28 @@ bytes (`checkSealShape`, `invalid_encryption`). The bridge opens both (`OpenSeal
 
 ### E32-T5 — Senders seal hybrid when the recipient advertises it (CLI, SDK, web)
 
-- [ ] CLI, SDK and web pick v2 when the recipient's document has a verified `kem` statement,
+- [x] CLI, SDK and web pick v2 when the recipient's document has a verified `kem` statement,
       on **every** send path: direct messages, contact requests, anonymous sends (CLI
-      `anon.go`, identity-page form `Landing.tsx`), group fan-out (`groupmsg.go`), new chats
-      (`NewChat.tsx`), share offers, email bridge outbound, and the OpenClaw plugin
-      (`packages/openclaw-poweur`, which calls SDK seals directly)
-- [ ] Receivers open both v1 and v2
-- [ ] Contacts gain a `pq` pin (PCP-0004); downgrade warning; `require_pq` policy
-- [ ] UI: a quiet "post-quantum protected" mark on conversations, plus a warning when a contact
-      downgrades
-- [ ] Integration and Playwright journeys: v2 both ways, v1↔v2 mixed, downgrade refused
-- [ ] Bump CLI, SDK and web patch versions
+      `anon.go`, identity-page form `PublicAnonymous.tsx` via SDK `sendAnonymous`), group
+      fan-out (`groupmsg.go`, SDK `groups.ts`), new chats (`NewChat.tsx` goes through the SDK
+      send), email bridge uploads (CLI and SDK), the web outbox's self-seal, and the OpenClaw
+      plugin (sends through the SDK; publishes its own statement on start). Share offers move
+      with T6.
+      _Found while testing:_ an identity with no web host resolves from DNS alone, which carries
+      only the `poweur-kemhash` commitment. Senders now fetch the statement from the identity's
+      relay and accept it only when it names the DNS-confirmed key, verifies, and matches the
+      commitment (`identity.AdoptKEMStatement`, PCP-0012 §3).
+- [x] Receivers open both v1 and v2
+- [x] Contacts gain a `pq` pin (PCP-0004); downgrade warning; `require_pq` policy (relay `422
+      pq_required` on direct, anonymous and group delivery; CLI `policy set --require-pq`, TS CLI,
+      SDK `setPolicy(..., { requirePQ })`, web Settings toggle)
+- [x] UI: a quiet "PQ" mark on conversations with a post-quantum contact and an "Encryption" row
+      on the contact panel, plus the "Post-quantum protection lost" dialog on a downgrade
+- [x] Integration and Playwright journeys: v2 across two real relays with `require_pq`
+      (`TestINT_PQ_SealV2AcrossRelays`), web identities v2 both ways
+      (`test/e2e/post-quantum.spec.js`); v1↔v2 mixed is the relay test
+      `TestRequirePQRefusesClassicalSeals`; downgrade refused in CLI, SDK and web unit tests
+- [x] Bump CLI, SDK and web patch versions (already bumped once in this PR; OpenClaw 0.1.4)
 
 **Acceptance:** two current clients exchange only v2 messages. An old client and a new one still
 talk (v1). A stripped `kem` statement triggers the warning.
@@ -321,9 +332,13 @@ by recipients that pinned it as PQ capable.
 
 ### E32-T13 — Contacts: pin the PQ keys; refuse downgrade
 
-- [ ] PCP-0004: `pinned_kem_key`, `pinned_pq_sig_key`, `pq` flag
-- [ ] TOFU rules for the new keys (first seen is pinned; change follows the existing rotation
-      flow)
+- [x] PCP-0004: `pinned_kem_key`, `pinned_pq_sig_key` (reserved for T11), `pq` flag; schema
+      `contacts.schema.json` and `inbox-policy.schema.json` updated
+- [x] TOFU rules for the new keys: first seen is pinned; a new X-Wing key under a valid
+      statement is re-pinned with a note (the statement is signed by the identity key, which the
+      signing pin already guards); a missing or forged statement for a `pq` contact is refused
+      (Go `CheckContactPQ` + CLI `decidePQPin`, SDK `checkContactPQ` + `Contacts.checkPQPin`,
+      web `checkPinBeforeSend`)
 
 **Acceptance:** downgrade and key-substitution tests pass in CLI, SDK and web.
 

@@ -35,6 +35,13 @@ type Contact struct {
 	Tags      []string `json:"tags,omitempty"`
 	AddedAt   string   `json:"added_at,omitempty"`
 	Source    string   `json:"source,omitempty"` // how the intro happened
+	// PQ is set the first time a valid kem statement is seen for the contact
+	// (PCP-0012 §4); only the user clears it. PinnedKEMKey is that X-Wing
+	// key's hash, "sha256:<base64url>" (the key itself is 1216 bytes).
+	PQ           bool   `json:"pq,omitempty"`
+	PinnedKEMKey string `json:"pinned_kem_key,omitempty"`
+	// PinnedPQSigKey is reserved for the hybrid identity key (E32-T11).
+	PinnedPQSigKey string `json:"pinned_pq_sig_key,omitempty"`
 }
 
 // ContactsFile is the schema of .poweur/relay/contacts.json.

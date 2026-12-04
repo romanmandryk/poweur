@@ -243,9 +243,9 @@ describe("email blobs", () => {
     const fetchImpl = (async () => new Response(body, { status: 200 })) as unknown as typeof fetch;
     const x = generateEncryptionKeypair();
     const decryptor = { encryptionPublicKey: "", privateKeyBytes: async () => x.privateKey, kemSeedBytes: async () => kem.seed } as any;
-    const out = await openEmailBlob(decryptor, { id: "b9", url: "https://bridge.example/blobs/b9", size: plain.length }, fetchImpl);
+    const out = await openEmailBlob(decryptor, { id: "b9", url: "https://bridge.example/blobs/b9", size: plain.length, sha256: "" }, fetchImpl);
     expect(new TextDecoder().decode(out)).toBe("pq attachment");
     const classicalOnly = { encryptionPublicKey: "", privateKeyBytes: async () => x.privateKey } as any;
-    await expect(openEmailBlob(classicalOnly, { id: "b9", url: "https://bridge.example/blobs/b9", size: plain.length }, fetchImpl)).rejects.toThrow(/x-wing/);
+    await expect(openEmailBlob(classicalOnly, { id: "b9", url: "https://bridge.example/blobs/b9", size: plain.length, sha256: "" }, fetchImpl)).rejects.toThrow(/x-wing/);
   });
 });

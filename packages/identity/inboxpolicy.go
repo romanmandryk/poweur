@@ -164,6 +164,15 @@ type InboxPolicy struct {
 	// Email names the email bridge (EPIC-023) whose `email.*` messages are
 	// admitted in every inbox mode; nil = none.
 	Email *EmailPolicy `json:"email,omitempty"`
+	// RequirePQ makes the recipient's relay refuse envelopes not sealed with
+	// seal v2 (`xwing-chacha20-poly1305`), with 422 pq_required (PCP-0012 §4).
+	RequirePQ bool `json:"require_pq,omitempty"`
+}
+
+// AdmitsSeal reports whether an envelope sealed with alg may be delivered
+// under this policy.
+func (p InboxPolicy) AdmitsSeal(alg string) bool {
+	return !p.RequirePQ || alg == SealAlgorithmV2
 }
 
 // MaxTrustedAuthServices caps the list; a sign-in prompt source is a

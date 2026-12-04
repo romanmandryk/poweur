@@ -2,6 +2,7 @@
 
 import { canonicalMessage, canonicalShareGroup } from "./canonical.js";
 import { encryptMessage, parseEd25519PublicKey, verifyCanonical } from "./crypto/index.js";
+import { kemKeyOf } from "./kem.js";
 import type { Signer } from "./crypto/keys.js";
 import { fromBase64, rfc3339, stripKeyPrefix, toBase64url, utf8 } from "./encoding.js";
 import { PoweurError } from "./errors.js";
@@ -170,7 +171,7 @@ export class GroupMessaging {
       if (!encryptionKey) {
         throw new PoweurError("not_found", `${recipient} has no published encryption key`);
       }
-      const encrypted = encryptMessage(stripKeyPrefix(encryptionKey), plaintext);
+      const encrypted = encryptMessage({ x25519: stripKeyPrefix(encryptionKey), kem: kemKeyOf(target.document) }, plaintext);
       const message: Message = {
         id: newMessageId(), sender, recipient, timestamp,
         payload: encrypted.payload, encryption: encrypted.encryption,

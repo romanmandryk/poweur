@@ -85,6 +85,10 @@ type Result struct {
 	FetchedAt time.Time
 	// Raw is the document as served, for signed (web or stored) results.
 	Raw []byte
+	// KEMHash is the poweur-kemhash DNS commitment, when DNS published one
+	// (PCP-0012). A DNS-only result carries no kem statement; a client that
+	// fetches one elsewhere checks it against this.
+	KEMHash string
 }
 
 // staleCacheTTL is how long a stale result stays in the in-memory cache, so a
@@ -173,7 +177,7 @@ func Resolve(ctx context.Context, identity string, opts ResolveOptions) (Result,
 		if err := checkKEMCommitment(*webDoc, dnsKEMHash); err != nil {
 			return Result{}, err
 		}
-		result = Result{Document: *webDoc, Source: SourceBoth, Raw: webRaw}
+		result = Result{Document: *webDoc, Source: SourceBoth, Raw: webRaw, KEMHash: dnsKEMHash}
 	case webDoc != nil:
 		result = Result{Document: *webDoc, Source: SourceWeb, Raw: webRaw}
 	case dnsDoc != nil:
@@ -186,6 +190,7 @@ func Resolve(ctx context.Context, identity string, opts ResolveOptions) (Result,
 		} else {
 			result = Result{Document: *dnsDoc, Source: SourceDNS}
 		}
+		result.KEMHash = dnsKEMHash
 	case stale != nil:
 		result = *stale
 	default:

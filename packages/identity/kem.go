@@ -132,3 +132,24 @@ func AttachKEMStatement(rawDocument []byte, st KEMStatement) ([]byte, error) {
 	fields["kem"] = enc
 	return json.Marshal(fields)
 }
+
+// AdoptKEMStatement takes the kem statement from another copy of an
+// identity's document (its relay's, when DNS alone answered) into doc. It is
+// adopted only when that copy names the same identity key, the statement
+// verifies against it, and it matches the DNS commitment when there is one.
+func AdoptKEMStatement(doc, other IdentityDocument, dnsKEMHash string) (IdentityDocument, bool) {
+	if doc.KEM != nil || other.KEM == nil || !strings.EqualFold(doc.Identity, other.Identity) ||
+		NormalizePublicKeyKey(doc.PublicKey) != NormalizePublicKeyKey(other.PublicKey) {
+		return doc, false
+	}
+	candidate := doc
+	candidate.KEM = other.KEM
+	key, ok, err := candidate.VerifiedKEMKey()
+	if err != nil || !ok {
+		return doc, false
+	}
+	if dnsKEMHash != "" && KEMKeyHash(key) != dnsKEMHash {
+		return doc, false
+	}
+	return candidate, true
+}

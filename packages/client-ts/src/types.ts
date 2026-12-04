@@ -328,6 +328,12 @@ export interface Contact {
   tags?: string[];
   added_at?: string;
   source?: string;
+  /** Set the first time a valid kem statement is seen (PCP-0012 §4); only the user clears it. */
+  pq?: boolean;
+  /** "sha256:<base64url>" of the contact's X-Wing key. */
+  pinned_kem_key?: string;
+  /** Reserved for the hybrid identity key (E32-T11). */
+  pinned_pq_sig_key?: string;
 }
 
 export interface ContactsFile {
@@ -450,6 +456,11 @@ export interface InboxPolicy {
   trusted_auth_services?: string[];
   /** The email bridge whose `email.*` messages are admitted (EPIC-023). */
   email?: { allow: boolean; bridge?: string };
+  /**
+   * Refuse envelopes not sealed with seal v2 (PCP-0012 §4): the relay answers
+   * `422 pq_required`.
+   */
+  require_pq?: boolean;
 }
 
 /** System message types the relay routes on (EPIC-007). */

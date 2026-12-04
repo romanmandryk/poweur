@@ -5,6 +5,7 @@
  */
 import { fingerprintOrKey } from "@poweur/client";
 import { openPanel } from "../state/ui";
+import { askConfirm } from "./Dialogs";
 import { Button } from "../ui/Button";
 import { KvRow } from "../ui/Display";
 
@@ -58,5 +59,30 @@ export function confirmKeyChange({
       ),
       () => resolve(trusted),
     );
+  });
+}
+
+/**
+ * Post-quantum downgrade (EPIC-032 E32-T13): a contact who used post-quantum
+ * encryption before no longer publishes a post-quantum key. Resolves true only
+ * when the user chooses to send classically anyway.
+ */
+export function confirmPQDowngrade(recipient: string): Promise<boolean> {
+  return askConfirm({
+    title: "Post-quantum protection lost",
+    message: (
+      <>
+        <p className="mb-2">
+          {recipient} used post-quantum encryption before, but their identity no longer publishes a post-quantum key.
+        </p>
+        <p className="mb-2">
+          This can mean someone is trying to force older encryption that a future quantum computer could break. It can also mean
+          they moved to an older app.
+        </p>
+        <p>Ask them over a channel you already trust before sending anything sensitive.</p>
+      </>
+    ),
+    confirmLabel: "Send without post-quantum",
+    confirmId: "pq-downgrade-confirm",
   });
 }

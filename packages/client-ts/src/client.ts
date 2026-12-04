@@ -593,8 +593,9 @@ export class PoweurClient {
     readReceipts?: InboxPolicy["read_receipts"],
     trustedAuthServices?: string[],
     email?: InboxPolicy["email"],
+    options: { requirePQ?: boolean } = {},
   ): Promise<InboxPolicy> {
-    return writeInboxPolicy(this.system(), mode, anonymous, readReceipts, trustedAuthServices, email);
+    return writeInboxPolicy(this.system(), mode, anonymous, readReceipts, trustedAuthServices, email, options);
   }
 
   /** Our own public profile document, and whether one has been written. */

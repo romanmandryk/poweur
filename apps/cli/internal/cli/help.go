@@ -117,7 +117,7 @@ var helpTree = []cmdHelp{
 	}},
 	{Name: "policy", Summary: "Who is allowed to send to you", Subs: []subHelp{
 		{Name: "show", Usage: idFlags, Summary: "Show the current policy"},
-		{Name: "set", Usage: "<open|contacts_only|contacts_and_requests> [--anon-allow=true|false] [--anon-challenge=none|pow] [--anon-bits=N] [--trusted-auth=<bridge id>|none] " + idFlags, Summary: "Change the policy"},
+		{Name: "set", Usage: "<open|contacts_only|contacts_and_requests> [--anon-allow=true|false] [--anon-challenge=none|pow] [--anon-bits=N] [--trusted-auth=<bridge id>|none] [--require-pq=true|false] " + idFlags, Summary: "Change the policy"},
 	}},
 	{Name: "blocks", Summary: "Share and import block lists", Subs: []subHelp{
 		{Name: "export", Usage: "[--name=<n>] [--out=<file>] [--no-publish] " + idFlags, Summary: "Export (and publish) your block list"},

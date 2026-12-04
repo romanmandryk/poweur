@@ -93,3 +93,37 @@ export function kemKeyOf(doc: IdentityDocument): Uint8Array | null {
 export function kemKeyHash(kemPublicKey: Uint8Array): string {
   return toBase64url(sha256(kemPublicKey));
 }
+
+/** The `pinned_kem_key` form of an X-Wing key. Twin of Go `KEMPin`. */
+export function kemPin(kemPublicKey: Uint8Array): string {
+  return `sha256:${kemKeyHash(kemPublicKey)}`;
+}
+
+/** What {@link checkContactPQ} did to the contact. */
+export type PQPinChange = "unchanged" | "first_seen" | "key_changed";
+
+/**
+ * The downgrade rule (PCP-0012 §4), twin of Go `CheckContactPQ`: returns the
+ * contact as it should be stored and what changed, or throws `pq_downgrade`
+ * when a contact pinned as post-quantum no longer advertises an X-Wing key.
+ * A changed X-Wing key is re-pinned: the statement is signed by the identity
+ * key, which the signing-key pin already holds to account.
+ */
+export function checkContactPQ<C extends { identity: string; pq?: boolean; pinned_kem_key?: string }>(
+  contact: C,
+  kemPublicKey: Uint8Array | null,
+): { contact: C; change: PQPinChange } {
+  if (!kemPublicKey) {
+    if (contact.pq) {
+      throw new PoweurError(
+        "pq_downgrade",
+        `${contact.identity} used post-quantum encryption before but its identity no longer publishes a post-quantum key`,
+      );
+    }
+    return { contact, change: "unchanged" };
+  }
+  const pin = kemPin(kemPublicKey);
+  if (!contact.pq || !contact.pinned_kem_key) return { contact: { ...contact, pq: true, pinned_kem_key: pin }, change: "first_seen" };
+  if (contact.pinned_kem_key !== pin) return { contact: { ...contact, pinned_kem_key: pin }, change: "key_changed" };
+  return { contact, change: "unchanged" };
+}

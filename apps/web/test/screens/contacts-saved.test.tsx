@@ -60,7 +60,7 @@ describe("saved contacts (E29-T4)", () => {
     holder.client.contactsApi.load.mockResolvedValue({ contacts: [{ identity: BOB, state: "accepted", petname: "Bobby" }] });
     await loadContacts();
     const saved = holder.snapshots.get(`${ME}:contacts`) as any;
-    expect(saved.list).toEqual([{ identity: BOB, petname: "Bobby", state: "accepted", pinnedKey: null }]);
+    expect(saved.list).toEqual([{ identity: BOB, petname: "Bobby", state: "accepted", pinnedKey: null, pq: false }]);
     expect(saved.syncedAt).toBeGreaterThan(0);
     expect(useData.getState().contacts).toMatchObject({ loaded: true, saved: false });
   });

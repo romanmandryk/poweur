@@ -104,6 +104,8 @@ function Thread({ peer, threadId, group, startSubject }: { peer: string; threadI
   useEffect(() => { void historyHasOlder(peer).then(setArchived); }, [peer, history.loaded]);
   const unread = unreadFor({ messages, history }, identity, peer, threadId ?? undefined);
   const title = group ? handleOf(peer) : contactFor(contacts, peer)?.petname || handleOf(peer);
+  // EPIC-032: a quiet mark once this contact is pinned as post-quantum.
+  const postQuantum = !group && contactFor(contacts, peer)?.pq === true;
   const self = identity.toLowerCase();
   usePeerAvatars(group ? [] : [peer]);
 
@@ -221,6 +223,16 @@ function Thread({ peer, threadId, group, startSubject }: { peer: string; threadI
         )}
         <span className="sub-title thread-title flex min-w-0 flex-1 items-center gap-1.5 truncate text-[17px] font-bold">
           <span className="truncate">{title}</span>
+          {postQuantum && (
+            <span
+              id="thread-pq"
+              title="Post-quantum protected: messages are encrypted so that a future quantum computer cannot read them"
+              aria-label="Post-quantum protected"
+              className="shrink-0 rounded-full border border-sep px-1.5 text-[11px] font-semibold text-faint"
+            >
+              PQ
+            </span>
+          )}
           {threadId !== null && (
             <span className="conv-thread thread-subject truncate text-[13px] font-medium text-faint">
               {threadTitle(threadId, subjects.get(threadId) ?? "", groupName)}

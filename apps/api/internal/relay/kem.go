@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"encoding/base64"
 	"net/http"
 	"strings"
@@ -139,4 +140,12 @@ func checkSealShape(alg, ephemeralPublicKey string) string {
 		return "xwing-chacha20-poly1305: ephemeral_public_key must be 1120 bytes"
 	}
 	return ""
+}
+
+const pqRequiredDetail = "the recipient accepts only post-quantum sealed messages (xwing-chacha20-poly1305); update your app"
+
+// admitsSeal applies the recipient's require_pq policy (PCP-0012 §4).
+func (s *Server) admitsSeal(ctx context.Context, recipient, alg string) bool {
+	policy, _ := s.recipientPolicy(ctx, recipient)
+	return policy.AdmitsSeal(alg)
 }

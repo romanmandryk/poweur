@@ -107,6 +107,14 @@ export async function startPoweurGatewayAccount(ctx: ChannelGatewayContext<Resol
     ...(account.relayUrl ? { relayUrl: account.relayUrl } : {}),
   });
   ctx.log?.info?.(`[${account.accountId}] starting Poweur channel as ${account.identity}`);
+  // Agents made before EPIC-032 have no post-quantum key on record: publish
+  // the one their seed derives, so people can reach them with seal v2.
+  void client.ensureKEMPublished().then(
+    (outcome) => {
+      if (outcome === "published") ctx.log?.info?.(`[${account.accountId}] published the post-quantum key for ${account.identity}`);
+    },
+    (error: unknown) => ctx.log?.warn?.(`[${account.accountId}] could not publish the post-quantum key: ${(error as Error).message}`),
+  );
 
   const pairing = createChannelPairingController({ core: runtime, channel: CHANNEL, accountId: account.accountId });
   const resolveInboundAccess = async (

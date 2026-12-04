@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/poweur/cli/internal/config"
@@ -164,4 +166,45 @@ func loadDecryptKeys(keysDir, identityValue string) cryptoe2e.DecryptKeys {
 	keys.X25519, _ = identity.LoadEncryptionPrivateKey(identity.EncryptionKeyPath(keysDir, identityValue))
 	keys.KEM, _ = identity.LoadKEMSeed(keysDir, identityValue)
 	return keys
+}
+
+// relayKEMCache holds statements fetched from relays for this process, so
+// one send does not fetch twice (the pin check and the seal).
+var relayKEMCache sync.Map // identity → *idpkg.KEMStatement (nil: none)
+
+// recipientDocument is res.Document, completed with the kem statement from
+// the recipient's own relay when DNS alone answered (no web host for the
+// identity). The statement is signed by the identity key DNS confirmed and
+// must match the DNS kemhash commitment when there is one, so the relay can
+// withhold it but not forge one (PCP-0012 §3).
+func recipientDocument(ctx context.Context, cfg config.Config, recipient string, res idpkg.Result) idpkg.IdentityDocument {
+	if res.Document.KEM != nil || res.Source != idpkg.SourceDNS {
+		return res.Document
+	}
+	key := strings.ToLower(recipient)
+	if cached, ok := relayKEMCache.Load(key); ok {
+		other := res.Document
+		other.KEM, _ = cached.(*idpkg.KEMStatement)
+		doc, _ := idpkg.AdoptKEMStatement(res.Document, other, res.KEMHash)
+		return doc
+	}
+	relayURL, err := resolveRecipientRelayURL(ctx, recipient, cfg)
+	if err != nil {
+		return res.Document
+	}
+	raw, err := fetchIdentityDocument(ctx, relayURL, recipient)
+	if err != nil {
+		return res.Document
+	}
+	var other idpkg.IdentityDocument
+	if json.Unmarshal(raw, &other) != nil {
+		return res.Document
+	}
+	doc, ok := idpkg.AdoptKEMStatement(res.Document, other, res.KEMHash)
+	if ok {
+		relayKEMCache.Store(key, doc.KEM)
+	} else {
+		relayKEMCache.Store(key, (*idpkg.KEMStatement)(nil))
+	}
+	return doc
 }

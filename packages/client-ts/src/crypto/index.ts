@@ -235,32 +235,50 @@ export function openWithDomain(recipientPrivateKey: Uint8Array, payload: SealedP
 
 /** Convenience: seal a UTF-8 string and return the wire-shaped envelope. */
 export function encryptMessage(
-  recipientPublicKey: Uint8Array | string,
+  recipient: Uint8Array | string | RecipientKeys,
   plaintext: string,
 ): { payload: string; encryption: EncryptionMeta } {
-  const sealed = seal(recipientPublicKey, plaintext);
+  // A bare key is X25519 (v1). Keys with an X-Wing key seal v2 (PCP-0012).
+  const keys: RecipientKeys = typeof recipient === "string" || recipient instanceof Uint8Array ? { x25519: recipient } : recipient;
+  const { alg, payload: sealed } = sealFor(keys, plaintext, KDF_INFO, new Uint8Array());
   return {
     payload: sealed.ciphertext,
     encryption: {
-      alg: ENCRYPTION_ALG,
+      alg,
       ephemeral_public_key: sealed.ephemeralPublicKey,
       nonce: sealed.nonce,
     },
   };
 }
 
+/** The keys a Decryptor opens with: X25519, plus the X-Wing seed when it holds one. */
+export interface DecryptionKeys {
+  x25519: Uint8Array;
+  kem?: Uint8Array;
+}
+
+/** Read both keys out of a Decryptor once, for a batch of messages. */
+export async function decryptionKeysOf(decryptor: Decryptor): Promise<DecryptionKeys> {
+  const x25519 = await decryptor.privateKeyBytes();
+  if (!decryptor.kemSeedBytes || !decryptor.kemPublicKey) return { x25519 };
+  return { x25519, kem: await decryptor.kemSeedBytes() };
+}
+
 /** Convenience: open a wire envelope back into a UTF-8 string. */
 export function decryptMessage(
-  recipientPrivateKey: Uint8Array,
+  keys: Uint8Array | DecryptionKeys,
   payload: string,
   encryption: EncryptionMeta,
 ): string {
+  // By algorithm: v1 with the X25519 key, v2 with the X-Wing seed. A v2 seal
+  // is never retried as v1.
+  const k: DecryptionKeys = keys instanceof Uint8Array ? { x25519: keys } : keys;
   return fromUtf8(
-    open(recipientPrivateKey, {
+    openSealAny(encryption.alg || ENCRYPTION_ALG, k.x25519, k.kem, {
       ciphertext: payload,
       ephemeralPublicKey: encryption.ephemeral_public_key,
       nonce: encryption.nonce,
-    }),
+    }, KDF_INFO, new Uint8Array()),
   );
 }
 

@@ -502,7 +502,9 @@ export async function sendSigned(
       // Queued sends keep the subject: the outbox holds what will be sent.
       const formatted = subject ? formatBody(subject, body) : { plaintext: body };
       const threadId = subject && !thread ? newThreadId() : thread;
-      const sealed = poweurCrypto.encryptMessage(client.decryptor.encryptionPublicKey, formatted.plaintext);
+      // Sealed to ourselves while it waits: v2 when this vault has an X-Wing key.
+      const kem = client.decryptor.kemPublicKey ? poweurCrypto.parseXWingPublicKey(client.decryptor.kemPublicKey) : null;
+      const sealed = poweurCrypto.encryptMessage({ x25519: client.decryptor.encryptionPublicKey, kem }, formatted.plaintext);
       queueWebMessage(self, to, sealed, {
         signWith: "identity",
         ...(threadId ? { threadId } : {}),
@@ -523,9 +525,9 @@ export async function sendSigned(
 export async function retryBrowserOutbox() {
   const client = activeClient();
   if (!client?.decryptor) return;
-  const privateKey = await client.decryptor.privateKeyBytes();
+  const keys = await poweurCrypto.decryptionKeysOf(client.decryptor);
   const result: any = await retryWebOutbox(selfIdentity(), (entry: any) => {
-    const raw = poweurCrypto.decryptMessage(privateKey, entry.payload, entry.encryption);
+    const raw = poweurCrypto.decryptMessage(keys, entry.payload, entry.encryption);
     // A queued subject is re-sent as a subject, so the archive keeps it apart.
     const { subject, text } = parseBody(raw, entry.options?.metadata);
     if (!subject) return client.sendAndArchive(entry.recipient, raw, entry.options);

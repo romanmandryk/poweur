@@ -737,14 +737,14 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	sealed, err := cryptoe2e.Encrypt(recipientEncPub, []byte(plaintext))
+	sealAlg, sealed, err := cryptoe2e.EncryptFor(cryptoe2e.RecipientKeysFor(recipientEncPub, recipientDocument(context.Background(), cfg, recipient, resolved)), []byte(plaintext))
 	if err != nil {
 		fmt.Fprintln(stderr, "encrypt:", err)
 		return 1
 	}
 	payloadString := sealed.Ciphertext
 	encMeta := &EncryptionMeta{
-		Alg:                cryptoe2e.AlgName,
+		Alg:                sealAlg,
 		EphemeralPublicKey: sealed.EphemeralPublicKey,
 		Nonce:              sealed.Nonce,
 	}

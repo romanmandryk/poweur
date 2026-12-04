@@ -922,6 +922,12 @@ func (s *Server) handleMessagesPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if recipientLocal {
+		// PCP-0012 §4: a recipient that requires post-quantum sealing gets
+		// nothing else, from anyone (alg is plaintext and signed).
+		if !s.admitsSeal(r.Context(), msg.Recipient, msg.Encryption.Alg) {
+			writeError(w, http.StatusUnprocessableEntity, "pq_required", pqRequiredDetail)
+			return
+		}
 		// Inbox policy (EPIC-007): the recipient's relay is the enforcement
 		// point for local and cross-relay-forwarded senders alike.
 		verdict, detail := s.evaluateInboxPolicy(r.Context(), msg)
