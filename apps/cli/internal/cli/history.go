@@ -38,8 +38,8 @@ type historyStore struct {
 	priv     ed25519.PrivateKey
 	// encPriv is the identity's X25519 private key: history is sealed to the
 	// owner's own encryption key, so this both seals and opens.
-	encPriv  []byte
-	encPub   []byte
+	encPriv []byte
+	encPub  []byte
 	// kemSeed is the identity's X-Wing seed (PCP-0012): when present, new
 	// history documents are sealed with v2 (EPIC-032 E32-T19).
 	kemSeed  []byte
