@@ -113,6 +113,16 @@ export interface IdentityDocument {
   moved_to?: string;
   updated_at: string;
   signature?: string;
+  /** Post-quantum (X-Wing) key statement, PCP-0012. Outside the canonical bytes. */
+  kem?: KEMStatement;
+}
+
+/** PCP-0012 §3: an identity's X-Wing key, signed by its document key. */
+export interface KEMStatement {
+  alg: string;
+  public_key: string;
+  created_at: string;
+  signature: string;
 }
 
 /** `stale`: a stored document, returned because the identity could not be fetched. */

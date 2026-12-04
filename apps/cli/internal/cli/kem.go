@@ -1,0 +1,157 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/poweur/cli/internal/config"
+	"github.com/poweur/cli/internal/identity"
+	idpkg "github.com/poweur/identity"
+)
+
+// Post-quantum KEM statements from the CLI (PCP-0012 §3, EPIC-032 E32-T3).
+//
+// `poweur identity kem` makes sure the identity's X-Wing key is published:
+// seed-based identities derive it, older ones get a random `.kem` file, and
+// the signed statement goes to the relay unless it already serves this key.
+
+// kemDNSRecord is the optional TXT record that commits DNS to the KEM key.
+func kemDNSRecord(identityValue string, kemPub []byte) string {
+	return fmt.Sprintf("_poweur-enc.%s TXT \"poweur-kemhash=%s\"", identityValue, idpkg.KEMKeyHash(kemPub))
+}
+
+// fetchIdentityDocument reads the stored id.json through the relay.
+func fetchIdentityDocument(ctx context.Context, relayURL, identityValue string) (json.RawMessage, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, relayURL+"/identities/"+url.PathEscape(identityValue), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, parseErrorResponse("identity lookup failed", resp)
+	}
+	var out struct {
+		IdentityDocument json.RawMessage `json:"identity_document"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.IdentityDocument, nil
+}
+
+// PublishKEMStatement sends a signed statement to the relay.
+func PublishKEMStatement(ctx context.Context, relayURL, identityValue string, st idpkg.KEMStatement) error {
+	payload, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, relayURL+"/identities/"+url.PathEscape(identityValue)+"/kem", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return parseErrorResponse("kem statement publish failed", resp)
+	}
+	return nil
+}
+
+// EnsureKEMPublished publishes the identity's X-Wing key if the relay does
+// not already serve it. Returns "published", "current" or an error.
+func EnsureKEMPublished(ctx context.Context, relayURL, keysDir, identityValue string) (status string, kemPub []byte, err error) {
+	kemSeed, _, err := identity.LoadOrCreateKEMSeed(keysDir, identityValue)
+	if err != nil {
+		return "", nil, err
+	}
+	if kemPub, err = idpkg.XWingPublicKey(kemSeed); err != nil {
+		return "", nil, err
+	}
+	raw, err := fetchIdentityDocument(ctx, relayURL, identityValue)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(raw) > 0 {
+		if doc, err := idpkg.ParseDocument(raw, false); err == nil {
+			if key, ok, _ := doc.VerifiedKEMKey(); ok && bytes.Equal(key, kemPub) {
+				return "current", kemPub, nil
+			}
+		}
+	}
+	priv, err := identity.LoadPrivateKey(identity.KeyPath(keysDir, identityValue))
+	if err != nil {
+		return "", nil, err
+	}
+	st, err := idpkg.NewKEMStatement(identityValue, kemPub, time.Now(), priv)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := PublishKEMStatement(ctx, relayURL, identityValue, st); err != nil {
+		return "", nil, err
+	}
+	return "published", kemPub, nil
+}
+
+func runIdentityKEM(args []string, stdout, stderr io.Writer) int {
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	fs := flag.NewFlagSet("identity kem", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	useIdentity := fs.String("use-identity", "", "override identity for this command")
+	relayURL := fs.String("relay", cfg.RelayURL, "relay base url")
+	jsonOut := fs.Bool("json", false, "output json")
+	if err := fs.Parse(normalizeArgs(args, map[string]bool{"--json": true})); err != nil {
+		return 1
+	}
+	identityValue := resolveIdentity(*useIdentity, cfg.Identity)
+	if identityValue == "" || *relayURL == "" {
+		fmt.Fprintln(stderr, "identity and relay url required")
+		return 1
+	}
+	keysDir := cfg.KeysDir
+	if keysDir == "" {
+		if keysDir, err = config.KeysDir(); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	status, kemPub, err := EnsureKEMPublished(ctx, *relayURL, keysDir, identityValue)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			fmt.Fprintln(stderr, "relay did not answer in time")
+		} else {
+			fmt.Fprintln(stderr, err)
+		}
+		return 1
+	}
+	output := map[string]any{
+		"identity":       identityValue,
+		"status":         status,
+		"kem_public_key": idpkg.FormatXWingPublicKey(kemPub),
+		"kem_hash":       idpkg.KEMKeyHash(kemPub),
+		"kem_dns_record": kemDNSRecord(identityValue, kemPub),
+	}
+	human := fmt.Sprintf("post-quantum key %s for %s\noptional DNS commitment (own domains): %s\n", status, identityValue, kemDNSRecord(identityValue, kemPub))
+	return writeOutput(stdout, *jsonOut, output, human)
+}

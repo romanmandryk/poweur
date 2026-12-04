@@ -1,3 +1,3 @@
 /** Shown in Settings → About. Bump with package.json (AGENTS.md → Version bumps). */
-export const APP_VERSION = "0.2.35";
-export const APP_BUILD_TIME = "2026-10-21 16:15";
+export const APP_VERSION = "0.2.36";
+export const APP_BUILD_TIME = "2026-12-04 00:05";

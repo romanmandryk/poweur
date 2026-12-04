@@ -52,6 +52,7 @@ var helpTree = []cmdHelp{
 		{Name: "dns", Usage: "<identity> " + idFlags, Summary: "Print the DNS records an identity needs"},
 		{Name: "lookup", Usage: "<identity> [--json]", Summary: "Resolve someone else's identity"},
 		{Name: "export", Usage: idFlags, Summary: "Export the identity document"},
+		{Name: "kem", Usage: "[--use-identity=<id>] " + relayFl + " [--json]", Summary: "Publish the identity's post-quantum (X-Wing) key if the relay lacks it"},
 	}},
 	{Name: "key", Summary: "Recover, derive, back up and pair keys and devices", Subs: []subHelp{
 		{Name: "enroll", Usage: "<identity> " + relayFl + " [--label=<text>] [--wait]", Summary: "Pair THIS machine with an existing identity (shows a QR and a code)"},

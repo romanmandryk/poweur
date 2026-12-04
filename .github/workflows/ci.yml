@@ -198,7 +198,8 @@ jobs:
             packages/identity/testdata/vectors/contacts.json \
             packages/identity/testdata/vectors/inbox-policies.json \
             packages/identity/testdata/vectors/seal-v2.json \
-            packages/identity/testdata/vectors/xwing.json
+            packages/identity/testdata/vectors/xwing.json \
+            packages/identity/testdata/vectors/kem-statements.json
 
       - run: pnpm client:typecheck
       - run: pnpm client:build

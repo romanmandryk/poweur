@@ -26,6 +26,7 @@ export * from "./enroll.js";
 export * from "./msgtypes.js";
 export * from "./names.js";
 export * from "./document.js";
+export * from "./kem.js";
 export * from "./fingerprint.js";
 export * from "./ids.js";
 export * from "./pow.js";
@@ -59,6 +60,7 @@ export {
   identityKeysFromSeed,
   signerFor,
   requireKeys,
+  withKEMSeed,
   type Decryptor,
   type KeyStore,
   type SignatureEncoding,

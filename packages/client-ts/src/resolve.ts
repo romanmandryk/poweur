@@ -10,6 +10,7 @@
  * `node:dns`, browsers use DNS-over-HTTPS. See `./node` and `./browser`.
  */
 
+import { kemKeyHash, kemKeyOf } from "./kem.js";
 import { parseDocument } from "./document.js";
 import type { DocumentStore } from "./document-store.js";
 import { stripKeyPrefix, withEd25519Prefix, withX25519Prefix, rfc3339 } from "./encoding.js";
@@ -260,7 +261,7 @@ async function resolveWeb(identity: string, opts: ResolveOptions): Promise<Fetch
   throw failure;
 }
 
-async function resolveDns(identity: string, txt: TxtResolver): Promise<IdentityDocument> {
+async function resolveDns(identity: string, txt: TxtResolver): Promise<{ document: IdentityDocument; kemHash: string }> {
   const records = await txt.lookupTxt(`_poweur.${identity}`);
   let publicKey = "";
   for (const record of records) {
@@ -275,12 +276,15 @@ async function resolveDns(identity: string, txt: TxtResolver): Promise<IdentityD
   }
 
   let encryptionPublicKey = "";
+  let kemHash = "";
   try {
     for (const record of await txt.lookupTxt(`_poweur-enc.${identity}`)) {
       const value = record.trim();
-      if (value.startsWith("poweur-enckey=")) {
+      if (value.startsWith("poweur-enckey=") && !encryptionPublicKey) {
         encryptionPublicKey = withX25519Prefix(value.slice("poweur-enckey=".length));
-        break;
+      }
+      if (value.startsWith("poweur-kemhash=") && !kemHash) {
+        kemHash = value.slice("poweur-kemhash=".length);
       }
     }
   } catch {
@@ -295,7 +299,23 @@ async function resolveDns(identity: string, txt: TxtResolver): Promise<IdentityD
     updated_at: rfc3339(),
   };
   if (encryptionPublicKey) doc.encryption_public_key = encryptionPublicKey;
-  return doc;
+  return { document: doc, kemHash };
+}
+
+/**
+ * PCP-0012's DNS commitment: when DNS publishes `poweur-kemhash`, the web
+ * document must carry a valid kem statement for exactly that key. Twin of Go
+ * `checkKEMCommitment`.
+ */
+function checkKemCommitment(doc: IdentityDocument, dnsKemHash: string): void {
+  if (!dnsKemHash) return;
+  const key = kemKeyOf(doc);
+  if (!key) {
+    throw new PoweurError("key_mismatch", "post-quantum key mismatch between web and DNS sources: DNS commits to a key the document does not carry");
+  }
+  if (kemKeyHash(key) !== dnsKemHash) {
+    throw new PoweurError("key_mismatch", "post-quantum key mismatch between web and DNS sources");
+  }
 }
 
 /**
@@ -332,10 +352,11 @@ export async function resolveIdentity(
   const webDoc = web?.document ?? null;
 
   let dnsDoc: IdentityDocument | null = null;
+  let dnsKemHash = "";
   let dnsError: unknown;
   if (!opts.skipDns && opts.txt) {
     try {
-      dnsDoc = await resolveDns(name, opts.txt);
+      ({ document: dnsDoc, kemHash: dnsKemHash } = await resolveDns(name, opts.txt));
     } catch (error) {
       dnsError = error;
     }
@@ -350,6 +371,7 @@ export async function resolveIdentity(
     if (stripKeyPrefix(web.document.public_key) !== stripKeyPrefix(dnsDoc.public_key)) {
       throw new PoweurError("key_mismatch", "identity key mismatch between web and DNS sources");
     }
+    checkKemCommitment(web.document, dnsKemHash);
     result = { document: web.document, source: "both" as ResolveSource, raw: web.raw };
   } else if (web) {
     result = { document: web.document, source: "web", raw: web.raw };

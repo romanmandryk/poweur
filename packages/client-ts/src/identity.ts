@@ -14,6 +14,8 @@ import {
 } from "./canonical.js";
 import { generateSeedIdentity, signerFor, type Signer, type StoredIdentityKeys } from "./crypto/keys.js";
 import { x25519PublicKey, ed25519PublicKey } from "./crypto/index.js";
+import { xwingPublicKey } from "./crypto/xwing.js";
+import { createKEMStatement } from "./kem.js";
 import { newDocument, signDocument } from "./document.js";
 import { rfc3339, stripKeyPrefix, toBase64url } from "./encoding.js";
 import { PoweurError, RelayError } from "./errors.js";
@@ -24,9 +26,17 @@ import type {
   HandleAvailability,
   HealthResponse,
   IdentityDocument,
+  KEMStatement,
   IdentityResponse,
   RelayRoot,
 } from "./types.js";
+
+export interface KEMStatementResponse {
+  identity: string;
+  kem_public_key: string;
+  kem_hash: string;
+  created_at: string;
+}
 
 export interface RegisterIdentityRequest {
   identity: string;
@@ -160,6 +170,19 @@ export class IdentityApi {
   }
 
   /**
+   * Publish the identity's post-quantum key (PCP-0012). The statement signs
+   * itself, so no session is needed; the relay refuses one older than what it
+   * already has.
+   */
+  publishKEMStatement(identity: string, statement: KEMStatement): Promise<KEMStatementResponse> {
+    return this.client.request<KEMStatementResponse>({
+      method: "PUT",
+      path: `/identities/${encodeURIComponent(identity)}/kem`,
+      body: statement,
+    });
+  }
+
+  /**
    * Rotate the signing key. The *old* key signs the rotation so a resolver can
    * chain trust across the change; the new document must already list the old
    * key under `previous_keys` for in-flight verifiers.
@@ -258,7 +281,7 @@ export async function createIdentity(
     "base64std",
   );
 
-  const document = await signDocument(
+  const signed = await signDocument(
     newDocument({
       identity,
       publicKey,
@@ -268,6 +291,11 @@ export async function createIdentity(
     }),
     signer,
   );
+  // The post-quantum key rides along from the start (PCP-0012): outside the
+  // canonical bytes, so the document signature above is unaffected.
+  const document: IdentityDocument = keys.kemSeed
+    ? { ...signed, kem: await createKEMStatement(identity, xwingPublicKey(keys.kemSeed), signer, new Date(issuedAt)) }
+    : signed;
 
   const request: RegisterIdentityRequest = {
     identity,

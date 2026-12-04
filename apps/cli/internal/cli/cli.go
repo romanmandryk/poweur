@@ -128,6 +128,8 @@ func runIdentity(args []string, stdout, stderr io.Writer) int {
 		return runIdentityLookup(args[1:], stdout, stderr)
 	case "export":
 		return runIdentityExport(args[1:], stdout, stderr)
+	case "kem":
+		return runIdentityKEM(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintln(stderr, "unknown identity subcommand")
 		return 1
@@ -190,6 +192,13 @@ func runIdentityCreate(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	encPub, encPriv, err := identity.EncryptionKeypairFromSeed(seed)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	// PCP-0012: the X-Wing key derives from the same seed, so it needs no
+	// file of its own.
+	kemPub, kemSeed, err := identity.KEMSeedFromSeed(seed)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -261,6 +270,9 @@ func runIdentityCreate(args []string, stdout, stderr io.Writer) int {
 		req.OperatorToken = strings.TrimSpace(*operatorToken)
 		if *hosted {
 			docRaw, err := buildSignedIdentityDocument(priv, identityValue, publicKey, encPublicKey, relayAddr, issuedAt)
+			if err == nil {
+				docRaw, err = attachKEMStatement(docRaw, identityValue, kemSeed, priv, time.Now())
+			}
 			if err != nil {
 				fmt.Fprintln(stderr, err)
 				return 1
@@ -277,6 +289,9 @@ func runIdentityCreate(args []string, stdout, stderr io.Writer) int {
 			req.DNSToken = token
 			// Optional document for DNS path when relay has POWEUR_DATA
 			if docRaw, err := buildSignedIdentityDocument(priv, identityValue, publicKey, encPublicKey, relayAddr, issuedAt); err == nil {
+				if withKEM, err := attachKEMStatement(docRaw, identityValue, kemSeed, priv, time.Now()); err == nil {
+					docRaw = withKEM
+				}
 				req.IdentityDocument = docRaw
 			}
 		}
@@ -323,6 +338,8 @@ func runIdentityCreate(args []string, stdout, stderr io.Writer) int {
 		"relay":                 *relayURL,
 		"registered":            registered,
 		"hosted":                *hosted,
+		"kem_public_key":        idpkg.FormatXWingPublicKey(kemPub),
+		"kem_dns_record":        kemDNSRecord(identityValue, kemPub),
 	}
 	// Echo the seed only when we generated it: with --seed the caller already
 	// has it, and reprinting secrets into shell history buys nothing. This is
@@ -1846,6 +1863,21 @@ func buildSignedIdentityDocument(priv ed25519.PrivateKey, identityValue, publicK
 	return json.RawMessage(raw), nil
 }
 
+// attachKEMStatement adds the identity's signed X-Wing statement (PCP-0012
+// §3) to a signed document. The statement sits outside the canonical bytes,
+// so the document's own signature is untouched.
+func attachKEMStatement(docRaw json.RawMessage, identityValue string, kemSeed []byte, priv ed25519.PrivateKey, at time.Time) (json.RawMessage, error) {
+	kemPub, err := idpkg.XWingPublicKey(kemSeed)
+	if err != nil {
+		return nil, err
+	}
+	st, err := idpkg.NewKEMStatement(identityValue, kemPub, at, priv)
+	if err != nil {
+		return nil, err
+	}
+	return idpkg.AttachKEMStatement(docRaw, st)
+}
+
 func runIdentityLookup(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("identity lookup", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -2245,7 +2277,7 @@ func runKeyProtect(args []string, stdout, stderr io.Writer, protect bool) int {
 		}
 	}
 	changed := map[string]bool{}
-	for _, suffix := range []string{".key", ".enc", ".seed"} {
+	for _, suffix := range []string{".key", ".enc", ".seed", ".kem"} {
 		path := filepath.Join(keysDir, identityValue+suffix)
 		if _, statErr := os.Stat(path); statErr != nil {
 			continue
@@ -2566,6 +2598,11 @@ func runKeyRotate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	_, newKEMSeed, err := identity.KEMSeedFromSeed(newSeed)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
 	newPubStr := identity.PublicKeyString(newPub)
 	encPubStr := cryptoe2e.EncodePublicKey(newEncPub)
 
@@ -2585,6 +2622,11 @@ func runKeyRotate(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	docRaw, err := json.Marshal(doc)
+	if err == nil {
+		// The new seed's X-Wing key, signed by the new key: the relay refuses
+		// a rotation that would drop a published statement (PCP-0012 §3).
+		docRaw, err = attachKEMStatement(docRaw, identityValue, newKEMSeed, newPriv, time.Now())
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -2616,6 +2658,8 @@ func runKeyRotate(args []string, stdout, stderr io.Writer) int {
 	_ = os.Rename(oldEncPath, oldEncPath+".pre-rotate")
 	oldSeedPath := identity.SeedPath(cfg.KeysDir, identityValue)
 	_ = os.Rename(oldSeedPath, oldSeedPath+".pre-rotate")
+	oldKEMPath := identity.KEMKeyPath(cfg.KeysDir, identityValue)
+	_ = os.Rename(oldKEMPath, oldKEMPath+".pre-rotate")
 	if _, err := identity.SavePrivateKey(identityValue, newPriv); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

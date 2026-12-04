@@ -5,7 +5,7 @@
  * code paths.
  */
 
-import { toBase64Std, toBase64url, utf8 } from "../encoding.js";
+import { randomBytes, toBase64Std, toBase64url, utf8 } from "../encoding.js";
 import { PoweurError } from "../errors.js";
 import {
   ed25519PublicKey,
@@ -15,7 +15,8 @@ import {
   x25519PublicKey,
 } from "./index.js";
 // Imported from the leaf module, not ./index.js, to keep this file acyclic.
-import { deriveEncryptionKey, deriveSigningKey, newSeed } from "./seed.js";
+import { deriveEncryptionKey, deriveKEMKey, deriveSigningKey, newSeed } from "./seed.js";
+import { XWING_SEED_SIZE, formatXWingPublicKey, xwingPublicKey } from "./xwing.js";
 
 /** Which base64 flavour a signature is rendered in. */
 export type SignatureEncoding = "base64url" | "base64std";
@@ -41,11 +42,15 @@ export interface Signer {
   signBytes?(data: Uint8Array): Promise<Uint8Array>;
 }
 
-/** Decrypts inbound payloads with an identity's X25519 key. */
+/** Decrypts inbound payloads with an identity's X25519 key and, when it has one, its X-Wing key. */
 export interface Decryptor {
   readonly encryptionPublicKey: string;
   /** Raw 32-byte X25519 private key, handed only to the crypto layer. */
   privateKeyBytes(): Promise<Uint8Array>;
+  /** "xwing:<base64url>": the post-quantum key (PCP-0012), when this decryptor holds one. */
+  readonly kemPublicKey?: string;
+  /** The 32-byte X-Wing seed, handed only to the crypto layer. */
+  kemSeedBytes?(): Promise<Uint8Array>;
 }
 
 /** Persisted key material for one identity. */
@@ -55,6 +60,11 @@ export interface StoredIdentityKeys {
   signingPrivateKey: Uint8Array;
   /** X25519 encryption key, 32 bytes. Absent for identities without one. */
   encryptionPrivateKey?: Uint8Array;
+  /**
+   * X-Wing seed, 32 bytes (PCP-0012): derived from the master seed
+   * (`poweur/v1/kem`), or random for identities created before seeds.
+   */
+  kemSeed?: Uint8Array;
 }
 
 /**
@@ -99,15 +109,26 @@ export class LocalSigner implements Signer {
 /** A Decryptor backed by in-process key bytes. */
 export class LocalDecryptor implements Decryptor {
   readonly encryptionPublicKey: string;
+  readonly kemPublicKey?: string;
   readonly #privateKey: Uint8Array;
+  readonly #kemSeed: Uint8Array | undefined;
 
-  constructor(privateKey: Uint8Array) {
+  constructor(privateKey: Uint8Array, kemSeed?: Uint8Array) {
     this.#privateKey = privateKey;
     this.encryptionPublicKey = `x25519:${toBase64url(x25519PublicKey(privateKey))}`;
+    if (kemSeed) {
+      this.#kemSeed = kemSeed;
+      this.kemPublicKey = formatXWingPublicKey(xwingPublicKey(kemSeed));
+    }
   }
 
   async privateKeyBytes(): Promise<Uint8Array> {
     return this.#privateKey;
+  }
+
+  async kemSeedBytes(): Promise<Uint8Array> {
+    if (!this.#kemSeed) throw new PoweurError("not_found", "this identity has no post-quantum key");
+    return this.#kemSeed;
   }
 }
 
@@ -156,6 +177,7 @@ export function identityKeysFromSeed(identity: string, seed: Uint8Array): Stored
     identity,
     signingPrivateKey: deriveSigningKey(seed).privateKey,
     encryptionPrivateKey: deriveEncryptionKey(seed).privateKey,
+    kemSeed: deriveKEMKey(seed).seed,
   };
 }
 
@@ -166,7 +188,7 @@ export function signerFor(keys: StoredIdentityKeys): {
 } {
   return {
     signer: new LocalSigner(keys.identity, keys.signingPrivateKey),
-    decryptor: keys.encryptionPrivateKey ? new LocalDecryptor(keys.encryptionPrivateKey) : null,
+    decryptor: keys.encryptionPrivateKey ? new LocalDecryptor(keys.encryptionPrivateKey, keys.kemSeed) : null,
   };
 }
 
@@ -175,4 +197,20 @@ export function requireKeys(keys: StoredIdentityKeys | null, identity: string): 
     throw new PoweurError("not_found", `no keys stored for ${identity}`);
   }
   return keys;
+}
+
+/**
+ * Give keys an X-Wing seed if they have none: identities created before
+ * PCP-0012 without a master seed get a random one (PCP-0012 §3). `created`
+ * tells the caller to persist the result.
+ */
+export function withKEMSeed(keys: StoredIdentityKeys): { keys: StoredIdentityKeys; created: boolean } {
+  if (keys.kemSeed) {
+    if (keys.kemSeed.length !== XWING_SEED_SIZE) {
+      throw new PoweurError("invalid_argument", "x-wing seed must be 32 bytes");
+    }
+    return { keys, created: false };
+  }
+  const kemSeed = randomBytes(XWING_SEED_SIZE);
+  return { keys: { ...keys, kemSeed }, created: true };
 }

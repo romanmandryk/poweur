@@ -17,7 +17,7 @@
 | **Tier 1 — hybrid sealing (confidentiality)** | | |
 | E32-T1 Spec: hybrid seal, KEM key statement, downgrade rules, threat model | done 2026-12-03 | [PCP-0012](../conventions/pcp-0012-hybrid-seal.md) (draft) |
 | E32-T2 Hybrid KEM primitive + seal v2 (Go + TS), shared vectors | done 2026-12-03 | SDK 0.2.22; Go `xwing.go`, `seal_v2.go`; TS `crypto/xwing.ts`; vectors `xwing.json`, `seal-v2.json`. Phone benchmark open |
-| E32-T3 Seed-derived KEM key; `kem` statement in `id.json`; DNS commitment | open | outside `CanonicalBytes` |
+| E32-T3 Seed-derived KEM key; `kem` statement in `id.json`; DNS commitment | done 2026-12-04 | outside `CanonicalBytes`; `PUT /identities/{id}/kem`; `poweur identity kem`; vectors `kem-statements.json` |
 | E32-T4 Relay and email bridge accept both seal algorithms | open | smaller than planned: v2 keeps v1's wire shape, so relays already carry it; email bridge allowlist + size check left |
 | E32-T5 Senders seal hybrid when the recipient advertises it (CLI, SDK, web) | open | with downgrade protection |
 | E32-T6 Drive: hybrid node-key seals; re-wrap job; purge old wraps | open | at-rest data on relay / S3 |
@@ -34,8 +34,11 @@
 | E32-T15 OAuth bridge: RSA-3072 now; add a PQ or P-384 signing alg when clients support it | open | |
 | E32-T16 TLS: assert hybrid key exchange on our endpoints | open | Go and Caddy already default to `X25519MLKEM768` |
 | E32-T17 Integration journeys and docs | open | throughout |
+| **Added 2026-12-03 after T2** | | |
+| E32-T18 Pairing: move the seed to a new device under X-Wing | open | the seed derives the KEM key, so a classical pairing undoes everything; ships with T3 |
+| E32-T19 Message history and read state on seal v2; re-wrap | open | `history.ts`, `history_drive.go`: self-seals at rest in the drive |
 
-**Order:** T1 → T2 → T3 → T4 → T5 → T6–T8 (parallel) → T9. T10 can start alongside T1;
+**Order:** T1 → T2 → T3 + T18 (together) → T4 → T5 → T6–T8, T19 (parallel) → T9. T10 can start alongside T1;
 T11–T13 follow T10. T14–T16 are independent and small. T17 grows with each task.
 
 ## Goal
@@ -185,13 +188,21 @@ open questions.
 
 ### E32-T3 — Seed-derived KEM key; `kem` statement in `id.json`; DNS commitment
 
-- [ ] `DeriveKEMKey(seed)` with info `poweur/v1/kem` (Go + TS)
-- [ ] Build, sign and verify the `kem` statement; `ParseDocument` / `parseDocument` expose it,
+- [x] `DeriveKEMKey(seed)` with info `poweur/v1/kem` (Go + TS)
+- [x] Build, sign and verify the `kem` statement; `ParseDocument` / `parseDocument` expose it,
       and old verifiers still accept the document unchanged
-- [ ] Relay: registration and document updates keep the statement; `wellknown.go` serves it
-- [ ] CLI, SDK and web publish the statement for existing IDs on next unlock (no user action)
-- [ ] Resolver: reads `poweur-kemhash=` and fails closed on mismatch
-- [ ] EPIC-029 identity store keeps the statement in last-known-good documents
+- [x] Relay: registration and document updates keep the statement; `wellknown.go` serves it
+- [x] CLI, SDK and web publish the statement for existing IDs on next unlock (no user action)
+- [x] Resolver: reads `poweur-kemhash=` and fails closed on mismatch
+- [x] EPIC-029 identity store keeps the statement in last-known-good documents
+- [x] `did:web` document (`didweb.go`) lists the KEM key as a key-agreement method
+
+Done: Go `kem.go` (derive, statement, `VerifiedKEMKey`, `AttachKEMStatement`), relay
+`PUT /identities/{id}/kem` (`relay/kem.go`; refuses rollback and a rotation that drops the
+statement), CLI `identity create` / `key rotate` sign one and `poweur identity kem` publishes for
+older IDs, SDK `ensureKEMPublished()` and `.kem` / `.seed` key files, web derives the key from the
+vault seed and publishes after unlock. Web identities from before EPIC-011 (no seed in the vault)
+get no KEM key until they move onto a seed.
 
 **Acceptance:** an existing ID gains a verified `kem` statement after one unlock, and an old CLI
 build still resolves and messages it.
@@ -209,7 +220,11 @@ build still resolves and messages it.
 
 ### E32-T5 — Senders seal hybrid when the recipient advertises it (CLI, SDK, web)
 
-- [ ] CLI, SDK and web pick v2 when the recipient's document has a verified `kem` statement
+- [ ] CLI, SDK and web pick v2 when the recipient's document has a verified `kem` statement,
+      on **every** send path: direct messages, contact requests, anonymous sends (CLI
+      `anon.go`, identity-page form `Landing.tsx`), group fan-out (`groupmsg.go`), new chats
+      (`NewChat.tsx`), share offers, email bridge outbound, and the OpenClaw plugin
+      (`packages/openclaw-poweur`, which calls SDK seals directly)
 - [ ] Receivers open both v1 and v2
 - [ ] Contacts gain a `pq` pin (PCP-0004); downgrade warning; `require_pq` policy
 - [ ] UI: a quiet "post-quantum protected" mark on conversations, plus a warning when a contact
@@ -338,6 +353,33 @@ recorded here.
 - [ ] `SECURITY.md`: link to the page
 
 **Acceptance:** docs list every primitive in the Background table with its status.
+
+### E32-T18 — Pairing: move the seed to a new device under X-Wing
+
+Pairing v2 (EPIC-011 E11-T8, `packages/identity/pairing.go`, `client-ts/src/enroll.ts`) seals
+the master seed with seal v1 to an ephemeral X25519 key and passes it through the relay. The seed
+derives every key, the T3 KEM key included, so one recorded pairing plus a later X25519 break
+opens every hybrid seal of that identity, past and future.
+
+- [ ] The new device's ephemeral key becomes an X-Wing keypair; the commitment and the short
+      authentication string cover the X-Wing public key
+- [ ] The approver seals the seed with seal v2 (`poweur/pairing/seed/v1` context rules per
+      PCP-0012)
+- [ ] Old devices that only offer an X25519 key: the approver refuses unless the user confirms a
+      classical transfer, and says why
+- [ ] Go and TS, shared vectors; CLI, SDK and web enrollment
+
+**Acceptance:** a pairing transcript contains no seal of the seed that X25519 alone opens.
+
+### E32-T19 — Message history and read state on seal v2; re-wrap
+
+- [ ] History threads and read state (`client-ts/src/history.ts`,
+      `apps/cli/internal/cli/history_drive.go`) seal to the owner's X-Wing key once it exists
+- [ ] Readers open both; a re-wrap pass rewrites v1 history documents and drops the old copies
+- [ ] Browser-local caches (`document-store.ts`, `drive-cache.ts`) stay v1: they never leave the
+      device
+
+**Acceptance:** after the re-wrap, no history document in the drive is v1-only.
 
 ## Out of scope
 
