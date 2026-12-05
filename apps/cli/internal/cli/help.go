@@ -150,6 +150,7 @@ var helpTree = []cmdHelp{
 		{Name: "watch", Usage: "[--count=N] [--timeout=<d>] " + driveFl, Summary: "Stream drive events"},
 		{Name: "share", Usage: "add <path> <member> [--no-offer] | rm <id> [--no-rotate] | ls " + driveFl, Summary: "Share a folder with someone"},
 		{Name: "rotate", Usage: "<path> " + driveFl, Summary: "Rotate a folder's key"},
+		{Name: "rewrap", Usage: "[<path>] [--json]", Summary: "Re-seal drive keys post-quantum (resumable; content is not re-encrypted)"},
 		{Name: "accept", Usage: "<offer.json|->", Summary: "Accept a share offer"},
 		{Name: "mounts", Usage: "[--json]", Summary: "List drives shared with you"},
 		{Name: "shared", Usage: "--drive=<identity> [--json]", Summary: "List what a drive shares with you"},

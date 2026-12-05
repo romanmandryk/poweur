@@ -18,7 +18,7 @@ import (
 )
 
 func runDriveOps(args []string, stdout, stderr io.Writer) int {
-	const usage = "usage: poweur drive history|tail <path> [--from=1]; append <path> <file>; trim <log> <snapshot>; watch [--drive <id>] [--count N] [--timeout D]; share add <path> <member> [--no-offer]|rm <id> [--no-rotate]|ls; rotate <path>; accept <offer.json|->; mounts; link create <path> [--password p]|rm <id> [--no-rotate]|get <url> <local-file> [--path <file-in-folder>] [--password p]; transfer <path> --to <drive> [--into </shared-node-id/path>|--to-node <id>]; any command takes --drive <identity> [--json]"
+	const usage = "usage: poweur drive history|tail <path> [--from=1]; append <path> <file>; trim <log> <snapshot>; watch [--drive <id>] [--count N] [--timeout D]; share add <path> <member> [--no-offer]|rm <id> [--no-rotate]|ls; rotate <path>; rewrap [<path>]; accept <offer.json|->; mounts; link create <path> [--password p]|rm <id> [--no-rotate]|get <url> <local-file> [--path <file-in-folder>] [--password p]; transfer <path> --to <drive> [--into </shared-node-id/path>|--to-node <id>]; any command takes --drive <identity> [--json]"
 	fs := flag.NewFlagSet("drive", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	use := fs.String("use-identity", "", "identity")
@@ -190,6 +190,41 @@ func runDriveOps(args []string, stdout, stderr io.Writer) int {
 		}
 		reportStale(rotated, stderr)
 		return writeOutput(stdout, *jsonOut, map[string]any{"node": rotated.File.Manifest.Node, "generation": rotated.File.Manifest.Generation, "reissued": rotated.Reissued, "stale": staleIDs(rotated)}, fmt.Sprintf("%s %d\n", rotated.File.Manifest.Node, rotated.File.Manifest.Generation))
+	case "rewrap":
+		if fs.NArg() > 1 {
+			fmt.Fprintln(stderr, usage)
+			return 1
+		}
+		files, ok := openDriveFiles(*use, *target, stderr)
+		if !ok || !joinGroups(files, *use, groups, stderr) {
+			return 1
+		}
+		node, err := files.Resolve(ctx, fs.Arg(0))
+		if err != nil {
+			return fail(err)
+		}
+		res, err := files.Rewrap(ctx, node, func(done int, id string, changed bool) {
+			if changed && !*jsonOut {
+				fmt.Fprintf(stderr, "re-sealed %s (%d nodes walked)\n", id, done)
+			}
+		})
+		if err != nil {
+			// Re-running resumes: nodes already post-quantum are skipped.
+			return fail(fmt.Errorf("%w (run it again to resume)", err))
+		}
+		reportStale(&driveclient.Rotated{Stale: res.Stale}, stderr)
+		for _, s := range res.Classical {
+			fmt.Fprintf(stderr, "share %s (%s) stays classical: they have no post-quantum key yet\n", s.ID, s.Member)
+		}
+		ids := func(list []protocol.Share) []string {
+			out := []string{}
+			for _, s := range list {
+				out = append(out, s.ID)
+			}
+			return out
+		}
+		return writeOutput(stdout, *jsonOut, map[string]any{"resealed": res.Nodes, "rotated": res.Rotated, "unchanged": res.Skipped, "reissued": res.Reissued, "stale": ids(res.Stale), "classical": ids(res.Classical)},
+			fmt.Sprintf("re-sealed %d nodes, rotated %d, %d already post-quantum, re-issued %d shares\n", res.Nodes, res.Rotated, res.Skipped, res.Reissued))
 	case "link":
 		if fs.NArg() < 1 {
 			fmt.Fprintln(stderr, usage)

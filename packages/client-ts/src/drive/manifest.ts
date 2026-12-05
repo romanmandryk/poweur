@@ -174,7 +174,8 @@ export function validateManifest(m: Manifest): void {
       }
       break;
     case "move":
-      if (m.parent === "" || m.folder === "" || !hasName || !m.node_key || m.content_key) {
+      // A file's move may re-seal its content key in place (EPIC-032 T6 re-wrap).
+      if (m.parent === "" || m.folder === "" || !hasName || !m.node_key || (m.content_key && m.kind !== "file")) {
         throw new Error("a move carries the new folder, name and re-sealed node key");
       }
       break;

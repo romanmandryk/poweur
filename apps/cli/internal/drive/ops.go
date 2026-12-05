@@ -569,7 +569,7 @@ func (f *Files) Rotate(ctx context.Context, file *File) (*Rotated, error) {
 					return nil, err
 				}
 			}
-			nodePub, err := protocol.NodeKEMPublic(nodeKey)
+			nodePub, err := nodeTarget(nodeKey)
 			if err != nil {
 				return nil, err
 			}

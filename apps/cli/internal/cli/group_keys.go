@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -184,6 +185,9 @@ func shareRecipientKey(ctx context.Context, member string) ([]byte, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if os.Getenv("POWEUR_TEST_DRIVE_CLASSICAL_SEALS") == "1" {
+		return key, nil // tests building a pre-EPIC-032 drive (see drive.classicalSealsForTests)
 	}
 	// The member's X-Wing key when they publish one (EPIC-032 T6).
 	cfg, _ := config.Load()
