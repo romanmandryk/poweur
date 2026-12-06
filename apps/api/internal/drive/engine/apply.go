@@ -456,6 +456,7 @@ func applyOp(st *state, seq uint64, index int, op journalOp) error {
 			if pos < t.Before {
 				freed, _ := st.unrefChunks(loc.Chunks)
 				st.Used -= freed
+				st.markRedact(loc.Segment)
 				delete(n.Records, pos)
 			}
 		}

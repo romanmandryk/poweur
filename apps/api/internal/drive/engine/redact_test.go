@@ -111,3 +111,43 @@ func TestCollectRedactsJournal(t *testing.T) {
 		t.Fatalf("collect all: %+v %v", all, err)
 	}
 }
+
+// Records of a removed append file are not served again: after collection
+// no journal segment keeps their inline sealed payload (EPIC-032 T19, the
+// history re-wrap replaces a log and removes the old one).
+func TestCollectRedactsRecordsOfRemovedLogs(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	root := f.root()
+	log, _ := f.file(root, nameHash(3), drive.ModeAppend)
+	rec := drive.AppendRecord{Format: 1, Drive: owner, Node: log, Author: owner, Generation: 1, Sequence: 1, Chunks: []drive.ChunkRef{}, Sealed: payload(9)}
+	if err := rec.Sign(f.keys[owner]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.eng.Commit(ctx, owner, Request{ID: hexID(16), Records: []drive.AppendRecord{rec}}); err != nil {
+		t.Fatal(err)
+	}
+	n, _ := f.eng.Node(ctx, owner, log)
+	f.mustCommit(drive.Manifest{Format: 1, Drive: owner, Node: log, Version: hexID(16), Parent: n.Head, Operation: drive.OpRemove,
+		Author: owner, Generation: 1, Kind: drive.KindFile, Mode: drive.ModeAppend, Pages: []string{}}, nil)
+	f.clock = f.clock.Add(31 * 24 * time.Hour)
+	if _, err := f.eng.Collect(ctx, owner); err != nil {
+		t.Fatal(err)
+	}
+	prefix, _ := drivePrefix(owner)
+	seqs, _ := listSeqs(ctx, f.store, prefix+"journal/")
+	for _, seq := range seqs {
+		seg, _, _ := loadSegment(ctx, f.store, prefix, seq)
+		for _, op := range seg.Ops {
+			for _, r := range op.Records {
+				if r.Record.Node == log && r.Record.Sealed != nil {
+					t.Fatalf("segment %d keeps a removed log's record payload", seq)
+				}
+			}
+		}
+	}
+	f.eng.Forget()
+	if _, err := f.eng.Node(ctx, owner, root); err != nil {
+		t.Fatalf("reload after record redaction: %v", err)
+	}
+}

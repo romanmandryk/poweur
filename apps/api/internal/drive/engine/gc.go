@@ -212,7 +212,8 @@ func (e *Engine) redact(ctx context.Context, h *driveHandle) (int, error) {
 }
 
 // redactSegment strips sealed keys from ops whose version was collected or
-// whose share no longer stands. It reports whether anything changed.
+// whose share no longer stands, and the inline payloads of records no
+// longer served. It reports whether anything changed.
 func redactSegment(st *state, seg *segment) bool {
 	changed := false
 	for i := range seg.Ops {
@@ -222,6 +223,16 @@ func redactSegment(st *state, seg *segment) bool {
 			stub.Name, stub.NodeKey, stub.ContentKey = nil, nil, nil
 			op.Manifest = &stub
 			changed = true
+		}
+		// Records of a removed (or moved away) append file, or trimmed off
+		// its front, are never served again: drop their inline payloads.
+		for j := range op.Records {
+			r := &op.Records[j]
+			n := st.Nodes[r.Record.Node]
+			if r.Record.Sealed != nil && (n == nil || n.Removed || r.Position < n.TrimmedBefore) {
+				r.Record.Sealed = nil
+				changed = true
+			}
 		}
 		if s := op.Share; s != nil && s.NodeKey != nil && st.Shares[s.ID] == nil && st.Revoked[s.ID] == nil {
 			stub := *s
