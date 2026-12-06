@@ -364,8 +364,7 @@ the document also has Ed25519 beside it. ML-DSA-44 saves 900 bytes but sits at N
 | Drive manifests and share grants | **Not now.** Checked when committed and when read; the relay refuses commits from anyone but the author, so a later forger still has to get past the relay's live check. Highest volume (every write), so the 3.3 KB each matters most here. Revisit with EPIC-030 | — |
 
 **Go library.** `crypto/mldsa` needs Go 1.27; CI, the Docker images and `go.mod` files are on
-1.25–1.26. Use `github.com/cloudflare/circl/sign/mldsa/mldsa65` (FIPS 204 final, the library
-Go's own X-Wing interop tests use) until the minimum Go is 1.27, then switch: the encodings
+1.25–1.26. Use `github.com/cloudflare/circl/sign/mldsa/mldsa65` (FIPS 204 final) until the minimum Go is 1.27, then switch: the encodings
 are the same. TS keeps `@noble/post-quantum`, already a dependency for X-Wing.
 
 **Web vault.** WebCrypto has no ML-DSA. The vault already holds the X25519 private key and
