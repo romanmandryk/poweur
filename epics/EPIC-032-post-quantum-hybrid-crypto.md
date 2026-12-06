@@ -30,7 +30,7 @@
 | E32-T12 Hybrid signatures on envelopes, session proofs and sign-in | open | per T10's decision |
 | E32-T13 Contacts: pin the PQ keys; refuse downgrade for PQ-capable contacts | done 2026-12-04 | `pq` / `pinned_kem_key`; refused unless the user accepts (CLI `--accept-new-key`, web dialog, SDK `acceptDowngrade`) |
 | **Tier 3 — edges** | | |
-| E32-T14 Web Push: keep message content out of push payloads | open | P-256 is fixed by RFC 8291 |
+| E32-T14 Web Push: keep message content out of push payloads | done 2026-12-06 | audit clean: identity, kind, count, time; topic hashed. Test pins the fields; no code change |
 | E32-T15 OAuth bridge: RSA-3072 now; add a PQ or P-384 signing alg when clients support it | open | |
 | E32-T16 TLS: assert hybrid key exchange on our endpoints | open | Go and Caddy already default to `X25519MLKEM768` |
 | E32-T17 Integration journeys and docs | open | throughout |
@@ -361,9 +361,11 @@ by recipients that pinned it as PQ capable.
 
 ### E32-T14 — Web Push: keep message content out of push payloads
 
-- [ ] Audit `apps/api/internal/webpush` and `relay/push.go`: payloads carry only a wake-up, a
-      count and an opaque id, never sender names, subjects or bodies
-- [ ] Bump the relay patch version if anything changes
+- [x] Audit `apps/api/internal/webpush` and `relay/push.go`: payloads carry only a wake-up, a
+      count and an opaque id, never sender names, subjects or bodies. Found: `v`, `identity`
+      (the device's own), `kind`, `count`, `ts`; no message id. The `Topic` header is a hash.
+      `TestPushPayloadCarriesOnlyAWakeUp` fails on any new field
+- [x] Bump the relay patch version if anything changes (nothing changed)
 
 **Acceptance:** a captured push payload reveals nothing beyond "something arrived".
 
