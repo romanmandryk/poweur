@@ -25,7 +25,7 @@
 | E32-T8 Email bridge: hybrid blob and upload seals | done 2026-12-04 | bridge 0.1.4 |
 | E32-T9 Retention review: what classical ciphertext we keep, and for how long | done 2026-12-06 | inventory in `deploy/README.md`; `SEAL_V1_UNTIL` on relays; picking the date is open |
 | **Tier 2 — hybrid signatures (authenticity)** | | |
-| E32-T10 Spike: signature scheme and sizes (ML-DSA-65 vs SLH-DSA, where each goes) | open | decision record before T11 |
+| E32-T10 Spike: signature scheme and sizes (ML-DSA-65 vs SLH-DSA, where each goes) | done 2026-12-06 | Ed25519 + ML-DSA-65; documents and envelopes now, sign-in and manifests later. Phone benchmark open |
 | E32-T11 Identity document v2: hybrid-signed canonical form | open | v1 kept for old verifiers during transition |
 | E32-T12 Hybrid signatures on envelopes, session proofs and sign-in | open | per T10's decision |
 | E32-T13 Contacts: pin the PQ keys; refuse downgrade for PQ-capable contacts | done 2026-12-04 | `pq` / `pinned_kem_key`; refused unless the user accepts (CLI `--accept-new-key`, web dialog, SDK `acceptDowngrade`) |
@@ -314,14 +314,65 @@ key (`EnsureKEMPublished` on start, with `capabilities.json`); CLI and SDK open 
 
 ### E32-T10 — Spike: signature scheme and sizes
 
-- [ ] Compare Ed25519 + ML-DSA-65 and Ed25519 + SLH-DSA-SHA2-128s for each signed object:
+- [x] Compare Ed25519 + ML-DSA-65 and Ed25519 + SLH-DSA-SHA2-128s for each signed object:
       identity documents, envelopes, session proofs, sign-in assertions, share grants
 - [ ] Measure signing and verification time on phone and desktop, and the effect on envelope and
-      document size
-- [ ] Decide how the web vault holds PQ signing keys, since WebCrypto has no ML-DSA: JS memory,
+      document size. Desktop done (below); **phone open**: needs a device run of the same
+      script in the iOS/Android shell
+- [x] Decide how the web vault holds PQ signing keys, since WebCrypto has no ML-DSA: JS memory,
       wrapped at rest, unwrapped per session, and what that costs against today's
       non-extractable Ed25519 key
-- [ ] Write a decision record into this epic
+- [x] Write a decision record into this epic
+
+#### Decision record (2026-12-06)
+
+**Numbers.** Apple M-series laptop, 512-byte message. Go: `crypto/mldsa` (Go 1.27) and
+`crypto/ed25519`. TS: `@noble/post-quantum` 0.7.1 and `@noble/curves` in Node 22, the code the
+SDK and web app run.
+
+| Scheme | Public key | Signature | Go sign | Go verify | TS sign | TS verify |
+|---|---|---|---|---|---|---|
+| Ed25519 | 32 B | 64 B | 15 µs | 25 µs | 0.22 ms | 0.88 ms |
+| ML-DSA-44 | 1312 B | 2420 B | 172 µs | 47 µs | 4.9 ms | 0.81 ms |
+| **ML-DSA-65** | 1952 B | 3309 B | 288 µs | 74 µs | 8.4 ms | 1.3 ms |
+| ML-DSA-87 | 2592 B | 4627 B | 337 µs | 119 µs | — | — |
+| SLH-DSA-SHA2-128f | 32 B | 17088 B | — | — | 37 ms | 2.4 ms |
+| SLH-DSA-SHA2-128s | 32 B | 7856 B | — | — | 776 ms | 0.9 ms |
+
+**Why signatures are less urgent than seals.** A recorded seal can be opened years later; a
+signature only has to hold until the moment it is checked. A future attacker who can forge
+Ed25519 gains nothing from old sign-ins, session proofs or envelopes that were already
+verified and acted on. Signatures need replacing before such an attacker exists, not
+retroactively. What does need protecting now is anything a forged signature would let an
+attacker *substitute* later: the identity document and the keys it vouches for (the X-Wing
+key above all, since substituting it undoes Tier 1).
+
+**Scheme.** Ed25519 + ML-DSA-65, both required when present ("hybrid"), everywhere. One
+post-quantum scheme keeps one key, one seed derivation (`poweur/v1/pq-sign`), one code path.
+SLH-DSA-128s is attractive for the identity document alone (32-byte key, conservative
+hash-only assumptions) but its 0.8 s signing in JS and a second key type are not worth it while
+the document also has Ed25519 beside it. ML-DSA-44 saves 900 bytes but sits at NIST level 2;
+65 matches the ML-KEM-768 inside X-Wing.
+
+**Per signed object.**
+
+| Object | Decision | Size effect |
+|---|---|---|
+| Identity document (and its KEM statement) | **Hybrid now** (T11). An ML-DSA-65 statement outside the v1 canonical bytes, signed by both keys, whose ML-DSA signature covers the document and its X-Wing key | +~6.9 KB per `id.json`, fetched rarely and cached |
+| Envelopes | **Hybrid now, optional field** (T12). Senders with a PQ key add `pq_signature`; the relay checks it when present; recipients that pinned the sender's PQ key require it | +4.4 KB base64 per message; 8 ms extra signing in the browser |
+| Session proofs, relay sign-in, EPIC-008/022 sign-in assertions | **Not now.** Live and short-lived, so nothing to harvest; add once T11 keys are everywhere, before a forging attacker plausibly exists | — |
+| Drive manifests and share grants | **Not now.** Checked when committed and when read; the relay refuses commits from anyone but the author, so a later forger still has to get past the relay's live check. Highest volume (every write), so the 3.3 KB each matters most here. Revisit with EPIC-030 | — |
+
+**Go library.** `crypto/mldsa` needs Go 1.27; CI, the Docker images and `go.mod` files are on
+1.25–1.26. Use `github.com/cloudflare/circl/sign/mldsa/mldsa65` (FIPS 204 final, the library
+Go's own X-Wing interop tests use) until the minimum Go is 1.27, then switch: the encodings
+are the same. TS keeps `@noble/post-quantum`, already a dependency for X-Wing.
+
+**Web vault.** WebCrypto has no ML-DSA. The vault already holds the X25519 private key and
+the X-Wing seed as bytes in JS memory while unlocked, wrapped with the vault key at rest, and
+the Ed25519 JWK it imports as non-extractable is itself held in JS memory too. The ML-DSA seed
+is held the same way: no new exposure. A script that can read vault memory while unlocked could
+already sign as the user with the Ed25519 JWK.
 
 **Acceptance:** a decision for every signed object, with numbers.
 
