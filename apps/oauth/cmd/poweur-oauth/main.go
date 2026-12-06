@@ -191,13 +191,13 @@ func keysCmd(ctx context.Context, srv *bridge.Server, args []string, stdout, std
 		return 2
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "KID\tCREATED\tRETIRED\tPUBLISHED")
+	fmt.Fprintln(tw, "KID\tALG\tCREATED\tRETIRED\tPUBLISHED")
 	for _, k := range srv.Keys().List() {
 		retired := "-"
 		if !k.RetiredAt.IsZero() {
 			retired = k.RetiredAt.Format(time.RFC3339)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%v\n", k.KID, k.CreatedAt.Format(time.RFC3339), retired, k.Published)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%v\n", k.KID, k.Alg, k.CreatedAt.Format(time.RFC3339), retired, k.Published)
 	}
 	_ = tw.Flush()
 	return 0

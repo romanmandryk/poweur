@@ -347,6 +347,7 @@ func (kr *KeyRing) published() []*signingKey {
 // KeyInfo describes a key for the operator CLI.
 type KeyInfo struct {
 	KID       string
+	Alg       string // RS256 or ES384
 	CreatedAt time.Time
 	RetiredAt time.Time
 	Published bool
@@ -362,7 +363,11 @@ func (kr *KeyRing) List() []KeyInfo {
 	defer kr.mu.RUnlock()
 	out := make([]KeyInfo, 0, len(kr.keys))
 	for _, k := range kr.keys {
-		out = append(out, KeyInfo{KID: k.kid, CreatedAt: k.createdAt, RetiredAt: k.retiredAt, Published: published[k.kid]})
+		alg := AlgRS256
+		if k.ec != nil {
+			alg = AlgES384
+		}
+		out = append(out, KeyInfo{KID: k.kid, Alg: alg, CreatedAt: k.createdAt, RetiredAt: k.retiredAt, Published: published[k.kid]})
 	}
 	return out
 }

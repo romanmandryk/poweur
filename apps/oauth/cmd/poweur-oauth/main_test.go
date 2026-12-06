@@ -84,11 +84,12 @@ func TestKeysAndClientsCommands(t *testing.T) {
 	t.Setenv("OAUTH_STATIC_CLIENTS", clients)
 
 	code, list, errOut := runCmd(t, "", "keys", "list")
-	if code != 0 || strings.Count(list, "\n") != 2 {
+	// One RS256 and one ES384 signing key (EPIC-032 T15).
+	if code != 0 || strings.Count(list, "\n") != 3 || !strings.Contains(list, "RS256") || !strings.Contains(list, "ES384") {
 		t.Fatalf("keys list = %d %q %q", code, list, errOut)
 	}
 	code, rotated, _ := runCmd(t, "", "keys", "rotate")
-	if code != 0 || !strings.Contains(rotated, "new signing key") || strings.Count(rotated, "true") != 2 {
+	if code != 0 || !strings.Contains(rotated, "new signing key") || strings.Count(rotated, "true") != 4 {
 		t.Fatalf("keys rotate = %d %q", code, rotated)
 	}
 	if code, _, _ := runCmd(t, "", "keys"); code != 2 {
