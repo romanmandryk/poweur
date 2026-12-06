@@ -777,6 +777,44 @@ type pqPinDecision struct {
 // account) is re-pinned with a note; a pq contact whose document stops
 // advertising one is a downgrade, refused unless acceptNewKey clears the flag.
 func decidePQPin(contact idpkg.Contact, doc idpkg.IdentityDocument, acceptNewKey bool) pqPinDecision {
+	d := decideKEMPin(contact, doc, acceptNewKey)
+	if d.refuse {
+		return d
+	}
+	return decidePQSigPin(d, doc, acceptNewKey)
+}
+
+// decidePQSigPin applies the same rule to the ML-DSA key (PCP-0013): a
+// contact whose document loses its valid post-quantum statement may have had
+// its document replaced by someone holding only a forged Ed25519 signature.
+func decidePQSigPin(d pqPinDecision, doc idpkg.IdentityDocument, acceptNewKey bool) pqPinDecision {
+	updated, change, err := idpkg.CheckContactPQSig(d.contact, doc)
+	switch {
+	case errors.Is(err, idpkg.ErrPQSigDowngrade) && !acceptNewKey:
+		return pqPinDecision{contact: d.contact, refuse: true, message: d.message + fmt.Sprintf(
+			"REFUSING TO SEND: %s signed their identity with a post-quantum key before, but their identity no longer carries a valid post-quantum signature.\n"+
+				"Someone may be trying to replace their identity document. Ask %s over a channel you already trust; if they really moved to an older app, re-send with --accept-new-key.\n",
+			d.contact.Identity, d.contact.Identity)}
+	case errors.Is(err, idpkg.ErrPQSigDowngrade):
+		updated = d.contact
+		updated.PinnedPQSigKey = ""
+		return pqPinDecision{contact: updated, persist: true, message: d.message + fmt.Sprintf(
+			"WARNING: %s no longer has a post-quantum signature; continuing on your instruction (--accept-new-key)\n", d.contact.Identity)}
+	case err != nil:
+		return d
+	}
+	switch change {
+	case idpkg.PQPinFirstSeen:
+		d.contact, d.persist = updated, true
+	case idpkg.PQPinKeyChanged:
+		d.contact, d.persist = updated, true
+		d.message += fmt.Sprintf("note: %s has a new post-quantum signing key (signed by their previous one); re-pinning\n", d.contact.Identity)
+	}
+	return d
+}
+
+// decideKEMPin is the X-Wing half of decidePQPin.
+func decideKEMPin(contact idpkg.Contact, doc idpkg.IdentityDocument, acceptNewKey bool) pqPinDecision {
 	keys, err := idpkg.RecipientKeysOf(doc)
 	if err != nil {
 		return pqPinDecision{contact: contact} // an unusable key surfaces in the send path

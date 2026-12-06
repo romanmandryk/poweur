@@ -64,7 +64,7 @@
           "pinned_pq_sig_key": {
             "type": "string",
             "maxLength": 4096,
-            "description": "Reserved for the post-quantum signing key (EPIC-032 T11)"
+            "description": "PCP-0013 §4: sha256 of the pinned ML-DSA-65 identity key"
           }
         },
         "additionalProperties": false

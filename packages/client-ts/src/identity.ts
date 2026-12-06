@@ -16,6 +16,7 @@ import { generateSeedIdentity, signerFor, type Signer, type StoredIdentityKeys }
 import { x25519PublicKey, ed25519PublicKey } from "./crypto/index.js";
 import { xwingPublicKey } from "./crypto/xwing.js";
 import { createKEMStatement } from "./kem.js";
+import { createPQStatement } from "./pqsig.js";
 import { newDocument, signDocument } from "./document.js";
 import { rfc3339, stripKeyPrefix, toBase64url } from "./encoding.js";
 import { PoweurError, RelayError } from "./errors.js";
@@ -27,6 +28,7 @@ import type {
   HealthResponse,
   IdentityDocument,
   KEMStatement,
+  PQStatement,
   IdentityResponse,
   RelayRoot,
 } from "./types.js";
@@ -183,6 +185,18 @@ export class IdentityApi {
   }
 
   /**
+   * Publish the identity's ML-DSA-65 statement (PCP-0013), with the KEM
+   * statement it covers when that changes in the same step.
+   */
+  publishPQStatement(identity: string, statement: PQStatement, kem?: KEMStatement): Promise<{ identity: string; public_key: string; created_at: string }> {
+    return this.client.request({
+      method: "PUT",
+      path: `/identities/${encodeURIComponent(identity)}/pq`,
+      body: { ...(kem ? { kem } : {}), pq_sig: statement },
+    });
+  }
+
+  /**
    * Rotate the signing key. The *old* key signs the rotation so a resolver can
    * chain trust across the change; the new document must already list the old
    * key under `previous_keys` for in-flight verifiers.
@@ -293,9 +307,13 @@ export async function createIdentity(
   );
   // The post-quantum key rides along from the start (PCP-0012): outside the
   // canonical bytes, so the document signature above is unaffected.
-  const document: IdentityDocument = keys.kemSeed
+  const withKEM: IdentityDocument = keys.kemSeed
     ? { ...signed, kem: await createKEMStatement(identity, xwingPublicKey(keys.kemSeed), signer, new Date(issuedAt)) }
     : signed;
+  // And the ML-DSA statement over that (PCP-0013), when the keys have one.
+  const document: IdentityDocument = signer.pqPublicKey
+    ? { ...withKEM, pq_sig: await createPQStatement(withKEM, signer, new Date(issuedAt)) }
+    : withKEM;
 
   const request: RegisterIdentityRequest = {
     identity,

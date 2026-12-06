@@ -14,6 +14,7 @@ import { deriveKEMKey, newSeed } from "../src/crypto/seed.js";
 import { RelayClient } from "../src/http.js";
 import { createIdentity, IdentityApi } from "../src/identity.js";
 import { kemKeyOf } from "../src/kem.js";
+import { derivePQSeed, pqKeyOf, pqPublicKey } from "../src/pqsig.js";
 import { resolveIdentity } from "../src/resolve.js";
 import { MemorySessionStore } from "../src/session.js";
 import type { StoredIdentityKeys } from "../src/crypto/keys.js";
@@ -46,7 +47,25 @@ describe("kem statements ↔ real relay", () => {
     await createIdentity(new IdentityApi(new RelayClient(relay.baseUrl)), identity, { hosted: true, keys });
     const { document } = await resolveIdentity(identity, localResolveOptions(relay.baseUrl));
     expect(kemKeyOf(document)).toEqual(deriveKEMKey(seed).publicKey);
+    // PCP-0013: and with its ML-DSA statement, which binds that KEM key.
+    expect(pqKeyOf(document)).toEqual(pqPublicKey(derivePQSeed(seed)));
     expect(await client(keys).ensureKEMPublished()).toBe("current");
+  });
+
+  it("publishes both post-quantum statements for an identity that has neither, in one step", async () => {
+    const identity = uniqueIdentity("pqold");
+    const seed = newSeed();
+    const { kemSeed: _k, pqSeed: _p, ...legacy } = identityKeysFromSeed(identity, seed);
+    await createIdentity(new IdentityApi(new RelayClient(relay.baseUrl)), identity, { hosted: true, keys: legacy });
+    const before = (await resolveIdentity(identity, localResolveOptions(relay.baseUrl))).document;
+    expect(kemKeyOf(before)).toBeNull();
+    expect(pqKeyOf(before)).toBeNull();
+    const c = client(identityKeysFromSeed(identity, seed));
+    expect(await c.ensureKEMPublished()).toBe("published");
+    expect(await c.ensureKEMPublished()).toBe("current");
+    const { document } = await resolveIdentity(identity, localResolveOptions(relay.baseUrl));
+    expect(kemKeyOf(document)).toEqual(deriveKEMKey(seed).publicKey);
+    expect(pqKeyOf(document)).toEqual(pqPublicKey(derivePQSeed(seed)));
   });
 
   it("publishes for a pre-PCP-0012 identity on unlock, once", async () => {

@@ -12,7 +12,8 @@ import { decryptMessage, decryptionKeysOf, parseEd25519PublicKey } from "./crypt
 import type { Decryptor, Signer } from "./crypto/keys.js";
 import { rfc3339, stripKeyPrefix, toBase64url, withEd25519Prefix } from "./encoding.js";
 import { PoweurError } from "./errors.js";
-import { checkContactPQ, kemKeyOf } from "./kem.js";
+import { checkContactPQ, kemKeyOf, type PQPinChange } from "./kem.js";
+import { checkContactPQSig } from "./pqsig.js";
 import type { SystemFiles } from "./systemfiles.js";
 import type { RelayClient } from "./http.js";
 import { resolveIdentity, type ResolveOptions } from "./resolve.js";
@@ -244,17 +245,31 @@ export class Contacts {
     const file = await this.load().catch(() => null);
     const contact = file ? findContact(file, recipient) : undefined;
     if (!file || !contact) return { status: "not_contact", postQuantum: kem !== null };
+    let kemChange: PQPinChange;
+    let updated: Contact;
     try {
-      const { contact: updated, change } = checkContactPQ(contact, kem);
-      if (change !== "unchanged") await this.save(upsertContact(file, updated));
-      return { status: change, postQuantum: kem !== null };
+      ({ contact: updated, change: kemChange } = checkContactPQ(contact, kem));
     } catch (error) {
       if (!(error instanceof PoweurError) || error.code !== "pq_downgrade") throw error;
       if (!options.acceptDowngrade) return { status: "downgrade", postQuantum: false };
-      const { pinned_kem_key: _dropped, ...rest } = contact;
+      const { pinned_kem_key: _dropped, pinned_pq_sig_key: _sig, ...rest } = contact;
       await this.save(upsertContact(file, { ...rest, pq: false }));
       return { status: "cleared", postQuantum: false };
     }
+    // PCP-0013: the same rule for the ML-DSA key that signs the document.
+    let sigChange: PQPinChange;
+    try {
+      ({ contact: updated, change: sigChange } = checkContactPQSig(updated, document));
+    } catch (error) {
+      if (!(error instanceof PoweurError) || error.code !== "pq_downgrade") throw error;
+      if (!options.acceptDowngrade) return { status: "downgrade", postQuantum: kem !== null };
+      const { pinned_pq_sig_key: _sig, ...rest } = updated;
+      await this.save(upsertContact(file, rest as Contact));
+      return { status: "cleared", postQuantum: kem !== null };
+    }
+    const change = kemChange !== "unchanged" ? kemChange : sigChange;
+    if (change !== "unchanged") await this.save(upsertContact(file, updated));
+    return { status: change, postQuantum: kem !== null };
   }
 
   /** Move a contact's pin to a new key (after a rotation, or on instruction). */

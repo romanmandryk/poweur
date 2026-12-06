@@ -58,3 +58,8 @@ export function seedKeyPath(keysDir: string, identity: string): string {
 export function kemKeyPath(keysDir: string, identity: string): string {
   return join(keysDir, `${identity}.kem`);
 }
+
+/** A random ML-DSA-65 seed for identities without a master seed (PCP-0013). */
+export function pqKeyPath(keysDir: string, identity: string): string {
+  return join(keysDir, `${identity}.pq`);
+}

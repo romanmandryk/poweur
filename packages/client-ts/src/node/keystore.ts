@@ -14,7 +14,8 @@ import type { KeyStore, StoredIdentityKeys } from "../crypto/keys.js";
 import { fromBase64, toBase64Std } from "../encoding.js";
 import { PoweurError } from "../errors.js";
 import { deriveKEMKey } from "../crypto/seed.js";
-import { defaultKeysDir, encryptionKeyPath, kemKeyPath, seedKeyPath, signingKeyPath } from "./paths.js";
+import { derivePQSeed } from "../crypto/mldsa.js";
+import { defaultKeysDir, encryptionKeyPath, kemKeyPath, pqKeyPath, seedKeyPath, signingKeyPath } from "./paths.js";
 
 function encodeKey(bytes: Uint8Array): string {
   return toBase64Std(bytes).replace(/=+$/, "");
@@ -72,15 +73,19 @@ export class FileKeyStore implements KeyStore {
     // PCP-0012: an explicit `.kem` wins; otherwise derive from the master
     // seed the Go CLI keeps beside the keys. Same order as the CLI.
     let kemSeed = readKeyFile(kemKeyPath(this.keysDir, identity), [32]);
-    if (!kemSeed) {
+    let pqSeed = readKeyFile(pqKeyPath(this.keysDir, identity), [32]);
+    if (!kemSeed || !pqSeed) {
       const seed = readSeedQuietly(seedKeyPath(this.keysDir, identity));
-      if (seed) kemSeed = deriveKEMKey(seed).seed;
+      if (seed && !kemSeed) kemSeed = deriveKEMKey(seed).seed;
+      // PCP-0013: the ML-DSA key the same way, `.pq` first.
+      if (seed && !pqSeed) pqSeed = derivePQSeed(seed);
     }
     return {
       identity,
       signingPrivateKey: signing,
       ...(encryption ? { encryptionPrivateKey: encryption } : {}),
       ...(kemSeed ? { kemSeed } : {}),
+      ...(pqSeed ? { pqSeed } : {}),
     };
   }
 
@@ -108,12 +113,20 @@ export class FileKeyStore implements KeyStore {
         writeFileSync(kemKeyPath(this.keysDir, keys.identity), encodeKey(keys.kemSeed), { mode: 0o600 });
       }
     }
+    if (keys.pqSeed) {
+      const seed = readSeedQuietly(seedKeyPath(this.keysDir, keys.identity));
+      const derived = seed ? derivePQSeed(seed) : null;
+      if (!derived || !equalBytes(derived, keys.pqSeed)) {
+        writeFileSync(pqKeyPath(this.keysDir, keys.identity), encodeKey(keys.pqSeed), { mode: 0o600 });
+      }
+    }
   }
 
   async remove(identity: string): Promise<void> {
     rmSync(signingKeyPath(this.keysDir, identity), { force: true });
     rmSync(encryptionKeyPath(this.keysDir, identity), { force: true });
     rmSync(kemKeyPath(this.keysDir, identity), { force: true });
+    rmSync(pqKeyPath(this.keysDir, identity), { force: true });
   }
 
   /** Paths for display (`identity show` prints them). */

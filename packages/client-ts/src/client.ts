@@ -10,6 +10,7 @@
 import { formatXWingPublicKey, parseXWingPublicKey } from "./crypto/xwing.js";
 import { parseDocument } from "./document.js";
 import { createKEMStatement, kemKeyOf } from "./kem.js";
+import { createPQStatement, formatPQPublicKey, pqKeyOf } from "./pqsig.js";
 import { readAnalyticsPreference, writeAnalyticsPreference } from "./analytics.js";
 import type { Decryptor, Signer } from "./crypto/keys.js";
 import { PoweurError } from "./errors.js";
@@ -54,6 +55,7 @@ import {
   type AnonymousPolicy,
   type Contact,
   type ContactRequestEntry,
+  type IdentityDocument,
   type InboxMessage,
   type InboxMode,
   type InboxPolicy,
@@ -140,13 +142,22 @@ export class PoweurClient {
     if (!kemPublicKey) return "no_key";
     const own = await this.identity.get(this.signer.identity);
     const raw = own.identity_document;
-    if (raw) {
-      const doc = typeof raw === "string" ? parseDocument(raw) : parseDocument(JSON.stringify(raw));
-      const published = kemKeyOf(doc);
-      if (published && formatXWingPublicKey(published) === kemPublicKey) return "current";
+    const doc = raw ? (typeof raw === "string" ? parseDocument(raw) : parseDocument(JSON.stringify(raw))) : null;
+    const publishedKEM = doc ? kemKeyOf(doc) : null;
+    const kemCurrent = publishedKEM !== null && formatXWingPublicKey(publishedKEM) === kemPublicKey;
+    // PCP-0013: the ML-DSA statement too, when this signer holds that key.
+    const pqWanted = Boolean(this.signer.pqPublicKey && this.signer.pqSign);
+    const publishedPQ = doc ? pqKeyOf(doc) : null;
+    const pqCurrent = !pqWanted || (publishedPQ !== null && formatPQPublicKey(publishedPQ) === this.signer.pqPublicKey);
+    if (kemCurrent && pqCurrent) return "current";
+    const kem = kemCurrent ? undefined : await createKEMStatement(this.signer.identity, parseXWingPublicKey(kemPublicKey), this.signer);
+    if (!pqWanted || !doc) {
+      if (kem) await this.identity.publishKEMStatement(this.signer.identity, kem);
+      return "published";
     }
-    const statement = await createKEMStatement(this.signer.identity, parseXWingPublicKey(kemPublicKey), this.signer);
-    await this.identity.publishKEMStatement(this.signer.identity, statement);
+    const target: IdentityDocument = kem ? { ...doc, kem } : doc;
+    const pq = await createPQStatement(target, this.signer);
+    await this.identity.publishPQStatement(this.signer.identity, pq, kem);
     return "published";
   }
 

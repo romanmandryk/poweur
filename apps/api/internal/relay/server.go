@@ -357,6 +357,7 @@ func (s *Server) Router() http.Handler {
 	handle("POST /identities/{identity}/export", s.handleIdentityExport)
 	handle("POST /identities/{identity}/rotate", s.handleIdentityRotate)
 	handle("PUT /identities/{identity}/kem", s.handleKEMStatementPut)
+	handle("PUT /identities/{identity}/pq", s.handlePQStatementPut)
 	handle("PUT /identities/{identity}/keystore", s.handleKeystorePut)
 	handle("POST /identities/{identity}/keystore/list", s.handleKeystoreList)
 	handle("POST /identities/{identity}/keystore/fetch", s.handleKeystoreFetch)
@@ -680,6 +681,10 @@ func (s *Server) handleIdentitiesPost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if code, detail, ok := checkDocumentKEM(doc, nil); !ok {
+			writeError(w, http.StatusBadRequest, code, detail)
+			return
+		}
+		if code, detail, ok := checkDocumentPQ(doc, nil); !ok {
 			writeError(w, http.StatusBadRequest, code, detail)
 			return
 		}

@@ -15,6 +15,7 @@ import {
   x25519PublicKey,
 } from "./index.js";
 // Imported from the leaf module, not ./index.js, to keep this file acyclic.
+import { derivePQSeed, PQ_KEY_PREFIX, pqPublicKey, pqSign } from "./mldsa.js";
 import { deriveEncryptionKey, deriveKEMKey, deriveSigningKey, newSeed } from "./seed.js";
 import { XWING_SEED_SIZE, formatXWingPublicKey, xwingPublicKey } from "./xwing.js";
 
@@ -40,6 +41,10 @@ export interface Signer {
    * `sign` path cannot cover them. Absent on signers that only hold a string API.
    */
   signBytes?(data: Uint8Array): Promise<Uint8Array>;
+  /** "mldsa65:<base64url>": the ML-DSA-65 key (PCP-0013), when this signer holds one. */
+  readonly pqPublicKey?: string;
+  /** ML-DSA-65 signature over `data` under the context string `context`. */
+  pqSign?(data: Uint8Array, context: string): Promise<Uint8Array>;
 }
 
 /** Decrypts inbound payloads with an identity's X25519 key and, when it has one, its X-Wing key. */
@@ -65,6 +70,11 @@ export interface StoredIdentityKeys {
    * (`poweur/v1/kem`), or random for identities created before seeds.
    */
   kemSeed?: Uint8Array;
+  /**
+   * ML-DSA-65 seed, 32 bytes (PCP-0013): derived from the master seed
+   * (`poweur/v1/pq-sign`), or random for identities created before seeds.
+   */
+  pqSeed?: Uint8Array;
 }
 
 /**
@@ -83,12 +93,23 @@ export interface KeyStore {
 export class LocalSigner implements Signer {
   readonly identity: string;
   readonly publicKey: string;
+  readonly pqPublicKey?: string;
   readonly #privateKey: Uint8Array;
+  readonly #pqSeed: Uint8Array | undefined;
 
-  constructor(identity: string, privateKey: Uint8Array) {
+  constructor(identity: string, privateKey: Uint8Array, pqSeed?: Uint8Array) {
     this.identity = identity;
     this.#privateKey = privateKey;
     this.publicKey = `ed25519:${toBase64url(ed25519PublicKey(privateKey))}`;
+    if (pqSeed) {
+      this.#pqSeed = pqSeed;
+      this.pqPublicKey = PQ_KEY_PREFIX + toBase64url(pqPublicKey(pqSeed));
+    }
+  }
+
+  async pqSign(data: Uint8Array, context: string): Promise<Uint8Array> {
+    if (!this.#pqSeed) throw new PoweurError("not_found", "this identity has no post-quantum signing key");
+    return pqSign(this.#pqSeed, data, context);
   }
 
   async sign(canonical: string, encoding: SignatureEncoding = "base64url"): Promise<string> {
@@ -178,6 +199,7 @@ export function identityKeysFromSeed(identity: string, seed: Uint8Array): Stored
     signingPrivateKey: deriveSigningKey(seed).privateKey,
     encryptionPrivateKey: deriveEncryptionKey(seed).privateKey,
     kemSeed: deriveKEMKey(seed).seed,
+    pqSeed: derivePQSeed(seed),
   };
 }
 
@@ -187,7 +209,7 @@ export function signerFor(keys: StoredIdentityKeys): {
   decryptor: LocalDecryptor | null;
 } {
   return {
-    signer: new LocalSigner(keys.identity, keys.signingPrivateKey),
+    signer: new LocalSigner(keys.identity, keys.signingPrivateKey, keys.pqSeed),
     decryptor: keys.encryptionPrivateKey ? new LocalDecryptor(keys.encryptionPrivateKey, keys.kemSeed) : null,
   };
 }

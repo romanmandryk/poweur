@@ -15,6 +15,10 @@ import (
 
 const (
 	MaxDocumentBytes = 16 * 1024
+	// MaxIdentityDocumentBytes caps a fetched id.json. 32 KB: an ML-DSA-65
+	// statement (PCP-0013) adds about 7 KB, 11 KB while the key changes, on
+	// top of the X-Wing statement's 2 KB.
+	MaxIdentityDocumentBytes = 32 * 1024
 	DefaultTimeout   = 5 * time.Second
 	WellKnownPath    = "/.well-known/poweur/id.json"
 )
@@ -309,17 +313,24 @@ func resolveWeb(ctx context.Context, identity string, opts ResolveOptions) (Iden
 			transient: resp.StatusCode >= 500,
 		}
 	}
-	limited := io.LimitReader(resp.Body, MaxDocumentBytes+1)
+	limited := io.LimitReader(resp.Body, MaxIdentityDocumentBytes+1)
 	body, err := io.ReadAll(limited)
 	if err != nil {
 		return IdentityDocument{}, nil, &fetchError{err: err, transient: !errors.Is(err, context.Canceled)}
 	}
-	if len(body) > MaxDocumentBytes {
-		return IdentityDocument{}, nil, errors.New("identity document exceeds 16KB")
+	if len(body) > MaxIdentityDocumentBytes {
+		return IdentityDocument{}, nil, errors.New("identity document exceeds 32KB")
 	}
 	doc, err := ParseDocument(body, true)
 	if err != nil {
 		return IdentityDocument{}, nil, err
+	}
+	// PCP-0013: a document that carries a post-quantum statement must carry a
+	// valid one. Its relay refuses anything else, so a broken one was altered.
+	if doc.PQ != nil {
+		if _, _, err := doc.VerifiedPQKey(); err != nil {
+			return IdentityDocument{}, nil, fmt.Errorf("identity document: %w", err)
+		}
 	}
 	if !strings.EqualFold(doc.Identity, identity) {
 		return IdentityDocument{}, nil, errors.New("document identity does not match requested identity")

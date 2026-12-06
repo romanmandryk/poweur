@@ -204,7 +204,7 @@ func TestResolveRedirectRefused(t *testing.T) {
 func TestResolveTooLarge(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/poweur/id.json", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(strings.Repeat("x", MaxDocumentBytes+10)))
+		_, _ = w.Write([]byte(strings.Repeat("x", MaxIdentityDocumentBytes+10)))
 	})
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
@@ -215,8 +215,8 @@ func TestResolveTooLarge(t *testing.T) {
 	_, err := Resolve(context.Background(), "alice.test", ResolveOptions{
 		Scheme: "http", AllowPrivate: true, SkipDNS: true, HTTPClient: httpClient,
 	})
-	if err == nil || !strings.Contains(err.Error(), "16KB") {
-		t.Fatalf("expected 16KB error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "32KB") {
+		t.Fatalf("expected 32KB error, got %v", err)
 	}
 }
 

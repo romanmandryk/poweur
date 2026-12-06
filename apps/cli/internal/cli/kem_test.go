@@ -51,6 +51,34 @@ func (r *kemStubRelay) handler(t *testing.T) http.Handler {
 		r.puts++
 		_, _ = w.Write([]byte(`{}`))
 	})
+	mux.HandleFunc("PUT /identities/{id}/pq", func(w http.ResponseWriter, req *http.Request) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		var body struct {
+			KEM *idpkg.KEMStatement `json:"kem"`
+			PQ  idpkg.PQStatement   `json:"pq_sig"`
+		}
+		_ = json.NewDecoder(req.Body).Decode(&body)
+		updated := r.doc
+		var err error
+		if body.KEM != nil {
+			if updated, err = idpkg.AttachKEMStatement(updated, *body.KEM); err != nil {
+				t.Error(err)
+			}
+		}
+		if updated, err = idpkg.AttachPQStatement(updated, body.PQ); err != nil {
+			t.Error(err)
+		}
+		doc, _ := idpkg.ParseDocument(updated, true)
+		if _, ok, err := doc.VerifiedPQKey(); !ok || err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_pq_statement"}`))
+			return
+		}
+		r.doc = updated
+		r.puts++
+		_, _ = w.Write([]byte(`{}`))
+	})
 	return mux
 }
 
@@ -91,6 +119,12 @@ func TestEnsureKEMPublished(t *testing.T) {
 	}
 	if _, ok, err := doc.VerifiedKEMKey(); !ok || err != nil {
 		t.Fatalf("statement: %v", err)
+	}
+	// PCP-0013: the seed-derived ML-DSA key went out with it, in one request.
+	_, wantPQ, _ := idpkg.DerivePQSigningKey(seed)
+	wantPub, _ := idpkg.PQPublicKey(wantPQ)
+	if key, ok, err := doc.VerifiedPQKey(); !ok || err != nil || !bytes.Equal(key, wantPub) {
+		t.Fatalf("pq statement: %v", err)
 	}
 	if rec := kemDNSRecord(name, kemPub); !strings.HasPrefix(rec, "_poweur-enc.alice.poweur.net TXT \"poweur-kemhash=") {
 		t.Fatal(rec)

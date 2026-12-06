@@ -204,6 +204,12 @@ func runIdentityCreate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	// PCP-0013: so does the ML-DSA-65 signing key.
+	_, pqSeed, err := idpkg.DerivePQSigningKey(seed)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
 
 	keysDir, err := config.KeysDir()
 	if err != nil {
@@ -274,6 +280,9 @@ func runIdentityCreate(args []string, stdout, stderr io.Writer) int {
 			if err == nil {
 				docRaw, err = attachKEMStatement(docRaw, identityValue, kemSeed, priv, time.Now())
 			}
+			if err == nil {
+				docRaw, err = attachPQStatement(docRaw, pqSeed, priv, time.Now(), nil)
+			}
 			if err != nil {
 				fmt.Fprintln(stderr, err)
 				return 1
@@ -292,6 +301,9 @@ func runIdentityCreate(args []string, stdout, stderr io.Writer) int {
 			if docRaw, err := buildSignedIdentityDocument(priv, identityValue, publicKey, encPublicKey, relayAddr, issuedAt); err == nil {
 				if withKEM, err := attachKEMStatement(docRaw, identityValue, kemSeed, priv, time.Now()); err == nil {
 					docRaw = withKEM
+					if withPQ, err := attachPQStatement(docRaw, pqSeed, priv, time.Now(), nil); err == nil {
+						docRaw = withPQ
+					}
 				}
 				req.IdentityDocument = docRaw
 			}
@@ -1881,6 +1893,24 @@ func attachKEMStatement(docRaw json.RawMessage, identityValue string, kemSeed []
 	return idpkg.AttachKEMStatement(docRaw, st)
 }
 
+// attachPQStatement adds the identity's ML-DSA-65 statement (PCP-0013) to a
+// signed document that already carries its final kem statement. prevSeed is
+// the ML-DSA seed being replaced (a rotation), or nil.
+func attachPQStatement(docRaw json.RawMessage, pqSeed []byte, priv ed25519.PrivateKey, at time.Time, prevSeed []byte) (json.RawMessage, error) {
+	doc, err := idpkg.ParseDocument(docRaw, false)
+	if err != nil {
+		return nil, err
+	}
+	if prevSeed != nil && bytes.Equal(prevSeed, pqSeed) {
+		prevSeed = nil
+	}
+	st, err := idpkg.NewPQStatement(doc, pqSeed, at, priv, prevSeed)
+	if err != nil {
+		return nil, err
+	}
+	return idpkg.AttachPQStatement(docRaw, st)
+}
+
 func runIdentityLookup(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("identity lookup", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -2606,6 +2636,11 @@ func runKeyRotate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	_, newPQSeed, err := idpkg.DerivePQSigningKey(newSeed)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
 	newPubStr := identity.PublicKeyString(newPub)
 	encPubStr := cryptoe2e.EncodePublicKey(newEncPub)
 
@@ -2629,6 +2664,12 @@ func runKeyRotate(args []string, stdout, stderr io.Writer) int {
 		// The new seed's X-Wing key, signed by the new key: the relay refuses
 		// a rotation that would drop a published statement (PCP-0012 §3).
 		docRaw, err = attachKEMStatement(docRaw, identityValue, newKEMSeed, newPriv, time.Now())
+	}
+	if err == nil {
+		// The new seed's ML-DSA key, signed by the old one too, so the relay
+		// accepts the change of post-quantum key (PCP-0013).
+		oldPQ, _ := identity.LoadPQSeed(cfg.KeysDir, identityValue)
+		docRaw, err = attachPQStatement(docRaw, newPQSeed, newPriv, time.Now(), oldPQ)
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -2663,6 +2704,8 @@ func runKeyRotate(args []string, stdout, stderr io.Writer) int {
 	_ = os.Rename(oldSeedPath, oldSeedPath+".pre-rotate")
 	oldKEMPath := identity.KEMKeyPath(cfg.KeysDir, identityValue)
 	_ = os.Rename(oldKEMPath, oldKEMPath+".pre-rotate")
+	oldPQPath := identity.PQKeyPath(cfg.KeysDir, identityValue)
+	_ = os.Rename(oldPQPath, oldPQPath+".pre-rotate")
 	if _, err := identity.SavePrivateKey(identityValue, newPriv); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

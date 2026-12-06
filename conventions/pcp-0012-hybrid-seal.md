@@ -177,8 +177,8 @@ to send.
 The entry also records `pinned_kem_key: "sha256:<base64url SHA-256 of the 1216 key bytes>"` (the
 `poweur-kemhash` value). A different X-Wing key under a valid statement is re-pinned with a note
 to the user, not refused: the statement is signed by the identity key, and the signing-key pin
-(PCP-0004) already holds that key to account. `pinned_pq_sig_key` is reserved for the
-post-quantum signing key of Tier 2 (EPIC-032 T11).
+(PCP-0004) already holds that key to account. `pinned_pq_sig_key` pins the post-quantum
+signing key, which also signs the KEM key ([PCP-0013](pcp-0013-hybrid-signatures.md)).
 
 **Receivers.** Receivers open both v1 and v2. They MAY mark v1 messages "not post-quantum
 protected" in the UI.

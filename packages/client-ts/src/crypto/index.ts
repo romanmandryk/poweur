@@ -386,3 +386,5 @@ export async function openWithDecryptor(
   }
   return openSealAny(alg, await decryptor.privateKeyBytes(), undefined, payload, domain, context);
 }
+
+export { derivePQSeed, pqPublicKey, pqSign, pqVerify, PQ_KEY_PREFIX } from "./mldsa.js";

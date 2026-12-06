@@ -40,6 +40,9 @@ type IdentityDocument struct {
 	// is signed on its own and is never part of CanonicalBytes, so documents
 	// with it still verify under clients that predate it.
 	KEM *KEMStatement `json:"kem,omitempty"`
+	// PQ publishes the identity's ML-DSA-65 key and signs the document and its
+	// KEM key with it (PCP-0013). Like KEM it is outside CanonicalBytes.
+	PQ *PQStatement `json:"pq_sig,omitempty"`
 }
 
 // NewDocument builds an unsigned v1 document ready for Sign.

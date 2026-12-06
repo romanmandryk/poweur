@@ -76,8 +76,32 @@ func PublishKEMStatement(ctx context.Context, relayURL, identityValue string, st
 	return nil
 }
 
-// EnsureKEMPublished publishes the identity's X-Wing key if the relay does
-// not already serve it. Returns "published", "current" or an error.
+// PublishPQStatement sends a pq_sig statement, with the kem statement it
+// covers when that changes too, to PUT /identities/{id}/pq (PCP-0013).
+func PublishPQStatement(ctx context.Context, relayURL, identityValue string, kem *idpkg.KEMStatement, pq idpkg.PQStatement) error {
+	payload, err := json.Marshal(map[string]any{"kem": kem, "pq_sig": pq})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, relayURL+"/identities/"+url.PathEscape(identityValue)+"/pq", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return parseErrorResponse("pq statement publish failed", resp)
+	}
+	return nil
+}
+
+// EnsureKEMPublished publishes the identity's X-Wing key and its ML-DSA-65
+// statement (PCP-0012, PCP-0013) unless the relay already serves both.
+// Returns "published", "current" or an error.
 func EnsureKEMPublished(ctx context.Context, relayURL, keysDir, identityValue string) (status string, kemPub []byte, err error) {
 	kemSeed, _, err := identity.LoadOrCreateKEMSeed(keysDir, identityValue)
 	if err != nil {
@@ -86,26 +110,62 @@ func EnsureKEMPublished(ctx context.Context, relayURL, keysDir, identityValue st
 	if kemPub, err = idpkg.XWingPublicKey(kemSeed); err != nil {
 		return "", nil, err
 	}
+	pqSeed, err := identity.LoadOrCreatePQSeed(keysDir, identityValue)
+	if err != nil {
+		return "", nil, err
+	}
+	pqPub, err := idpkg.PQPublicKey(pqSeed)
+	if err != nil {
+		return "", nil, err
+	}
 	raw, err := fetchIdentityDocument(ctx, relayURL, identityValue)
 	if err != nil {
 		return "", nil, err
 	}
+	var doc idpkg.IdentityDocument
+	parsed := false
 	if len(raw) > 0 {
-		if doc, err := idpkg.ParseDocument(raw, false); err == nil {
-			if key, ok, _ := doc.VerifiedKEMKey(); ok && bytes.Equal(key, kemPub) {
-				return "current", kemPub, nil
-			}
-		}
+		doc, err = idpkg.ParseDocument(raw, false)
+		parsed = err == nil
+	}
+	kemCurrent, pqCurrent := false, false
+	if parsed {
+		key, ok, _ := doc.VerifiedKEMKey()
+		kemCurrent = ok && bytes.Equal(key, kemPub)
+		pq, ok, _ := doc.VerifiedPQKey()
+		pqCurrent = ok && bytes.Equal(pq, pqPub)
+	}
+	if kemCurrent && pqCurrent {
+		return "current", kemPub, nil
 	}
 	priv, err := identity.LoadPrivateKey(identity.KeyPath(keysDir, identityValue))
 	if err != nil {
 		return "", nil, err
 	}
-	st, err := idpkg.NewKEMStatement(identityValue, kemPub, time.Now(), priv)
+	var kemSt *idpkg.KEMStatement
+	if !kemCurrent {
+		st, err := idpkg.NewKEMStatement(identityValue, kemPub, time.Now(), priv)
+		if err != nil {
+			return "", nil, err
+		}
+		kemSt = &st
+	}
+	if !parsed {
+		// No stored document to sign: the relay answers why.
+		if kemSt == nil {
+			return "", nil, errors.New("the relay serves no identity document")
+		}
+		return "published", kemPub, PublishKEMStatement(ctx, relayURL, identityValue, *kemSt)
+	}
+	target := doc
+	if kemSt != nil {
+		target.KEM = kemSt
+	}
+	pq, err := idpkg.NewPQStatement(target, pqSeed, time.Now(), priv, nil)
 	if err != nil {
 		return "", nil, err
 	}
-	if err := PublishKEMStatement(ctx, relayURL, identityValue, st); err != nil {
+	if err := PublishPQStatement(ctx, relayURL, identityValue, kemSt, pq); err != nil {
 		return "", nil, err
 	}
 	return "published", kemPub, nil
@@ -155,7 +215,12 @@ func runIdentityKEM(args []string, stdout, stderr io.Writer) int {
 		"kem_hash":       idpkg.KEMKeyHash(kemPub),
 		"kem_dns_record": kemDNSRecord(identityValue, kemPub),
 	}
-	human := fmt.Sprintf("post-quantum key %s for %s\noptional DNS commitment (own domains): %s\n", status, identityValue, kemDNSRecord(identityValue, kemPub))
+	if pqSeed, err := identity.LoadPQSeed(keysDir, identityValue); err == nil {
+		if pqPub, err := idpkg.PQPublicKey(pqSeed); err == nil {
+			output["pq_public_key"] = idpkg.FormatPQPublicKey(pqPub)
+		}
+	}
+	human := fmt.Sprintf("post-quantum keys %s for %s\noptional DNS commitment (own domains): %s\n", status, identityValue, kemDNSRecord(identityValue, kemPub))
 	return writeOutput(stdout, *jsonOut, output, human)
 }
 

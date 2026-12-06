@@ -52,3 +52,39 @@ func CheckContactPQ(c Contact, keys RecipientKeys) (Contact, PQPinChange, error)
 	}
 	return c, PQPinUnchanged, nil
 }
+
+// ErrPQSigDowngrade is returned when a contact pinned to an ML-DSA key
+// (PCP-0013) no longer has a valid post-quantum statement in its document.
+var ErrPQSigDowngrade = errors.New("this contact signed with a post-quantum key before but its identity no longer carries a valid post-quantum signature")
+
+// PQSigPin is the pinned_pq_sig_key form of an ML-DSA-65 public key.
+func PQSigPin(pqPublicKey []byte) string { return "sha256:" + KEMKeyHash(pqPublicKey) }
+
+// CheckContactPQSig applies the same rule to the ML-DSA key: first seen is
+// pinned, a changed key is re-pinned (its relay accepted it only with the
+// previous key's signature), and a document that loses a valid statement is
+// a downgrade.
+func CheckContactPQSig(c Contact, doc IdentityDocument) (Contact, PQPinChange, error) {
+	if doc.Signature == "" {
+		// Built from DNS records alone (the web copy did not answer): there is
+		// no signed document for a statement to cover, so nothing to judge.
+		return c, PQPinUnchanged, nil
+	}
+	key, ok, err := doc.VerifiedPQKey()
+	if err != nil || !ok {
+		if c.PinnedPQSigKey != "" {
+			return c, PQPinUnchanged, fmt.Errorf("%w: %s", ErrPQSigDowngrade, c.Identity)
+		}
+		return c, PQPinUnchanged, nil
+	}
+	pin := PQSigPin(key)
+	switch c.PinnedPQSigKey {
+	case "":
+		c.PinnedPQSigKey = pin
+		return c, PQPinFirstSeen, nil
+	case pin:
+		return c, PQPinUnchanged, nil
+	}
+	c.PinnedPQSigKey = pin
+	return c, PQPinKeyChanged, nil
+}

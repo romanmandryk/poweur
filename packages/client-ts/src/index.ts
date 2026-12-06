@@ -27,6 +27,7 @@ export * from "./msgtypes.js";
 export * from "./names.js";
 export * from "./document.js";
 export * from "./kem.js";
+export * from "./pqsig.js";
 export * from "./fingerprint.js";
 export * from "./ids.js";
 export * from "./pow.js";

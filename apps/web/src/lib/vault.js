@@ -23,7 +23,7 @@ import {
   crypto as sdkCrypto,
 } from "@poweur/client";
 
-const { newSeed, deriveSigningKey, deriveEncryptionKey, deriveKEMKey, xwingPublicKey, formatXWingPublicKey } = sdkCrypto;
+const { newSeed, deriveSigningKey, deriveEncryptionKey, deriveKEMKey, xwingPublicKey, formatXWingPublicKey, derivePQSeed, pqPublicKey, pqSign, PQ_KEY_PREFIX } = sdkCrypto;
 
 const enc = new TextEncoder();
 
@@ -108,12 +108,25 @@ export function jwksFromKeyBytes({ signingPrivateKey, signingPublicKey, encrypti
  */
 export function keyBytesFromJwks(identity, signingJWK, encJWK, seed) {
   const kemSeed = kemSeedFromVault({ seed });
+  const pqSeed = pqSeedFromVault({ seed });
   return {
     identity,
     signingPrivateKey: fromBase64url(signingJWK.d),
     ...(encJWK ? { encryptionPrivateKey: fromBase64url(encJWK.d) } : {}),
     ...(kemSeed ? { kemSeed } : {}),
+    ...(pqSeed ? { pqSeed } : {}),
   };
+}
+
+/**
+ * The ML-DSA-65 seed (PCP-0013), derived from the master seed
+ * (`poweur/v1/pq-sign`) like the X-Wing seed. Held in memory while unlocked,
+ * as the X-Wing seed and the Ed25519 JWK already are: WebCrypto has no ML-DSA.
+ */
+export function pqSeedFromVault({ seed, pqSeed } = {}) {
+  if (pqSeed) return fromBase64url(pqSeed);
+  if (seed) return derivePQSeed(fromBase64url(seed));
+  return null;
 }
 
 /**
@@ -145,9 +158,16 @@ export class WebCryptoSigner {
   #jwk;
   #key = null;
 
-  constructor(identity, signingJWK) {
+  #pqSeed = null;
+
+  /** `pqSeed`: the ML-DSA-65 seed bytes (PCP-0013), when the identity has one. */
+  constructor(identity, signingJWK, pqSeed = null) {
     this.identity = identity;
     this.publicKey = `ed25519:${publicKeyFromJwk(signingJWK)}`;
+    if (pqSeed) {
+      this.#pqSeed = pqSeed;
+      this.pqPublicKey = PQ_KEY_PREFIX + toBase64url(pqPublicKey(pqSeed));
+    }
     this.#jwk = signingJWK;
   }
 
@@ -159,6 +179,11 @@ export class WebCryptoSigner {
   async sign(canonical, encoding = "base64url") {
     const signature = await this.signBytes(enc.encode(canonical));
     return encoding === "base64std" ? toBase64Std(signature) : toBase64url(signature);
+  }
+
+  async pqSign(data, context) {
+    if (!this.#pqSeed) throw new Error("this identity has no post-quantum signing key");
+    return pqSign(this.#pqSeed, data, context);
   }
 
   /** Drive manifests are binary, so they cannot go through the UTF-8 string signer. */

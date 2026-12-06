@@ -38,6 +38,19 @@ func TestINT_ROTATE_01_KeyRotateUpdatesDocument(t *testing.T) {
 	if newKey == oldKey {
 		t.Fatal("expected public key to change after rotate")
 	}
+	// EPIC-032 T11: both documents are held under an ML-DSA-65 statement; the
+	// new seed's key replaced the old one with the old key's signature.
+	oldPQ, ok, err := before.VerifiedPQKey()
+	if !ok || err != nil {
+		t.Fatalf("created document has no valid pq statement: %v", err)
+	}
+	newPQ, ok, err := after.VerifiedPQKey()
+	if !ok || err != nil || string(newPQ) == string(oldPQ) {
+		t.Fatalf("rotated document's pq statement: ok=%v err=%v same=%v", ok, err, string(newPQ) == string(oldPQ))
+	}
+	if err := idpkg.CheckPQSuccession(oldPQ, after); err != nil {
+		t.Fatalf("pq succession: %v", err)
+	}
 	found := false
 	for _, pk := range after.PreviousKeys {
 		if idpkg.NormalizePublicKeyKey(pk.PublicKey) == oldKey {

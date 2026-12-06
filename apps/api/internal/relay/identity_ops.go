@@ -199,6 +199,10 @@ func (s *Server) handleIdentityRotate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, code, detail)
 		return
 	}
+	if code, detail, ok := checkDocumentPQ(doc, ident.DocumentJSON); !ok {
+		writeError(w, http.StatusBadRequest, code, detail)
+		return
+	}
 
 	enc := req.EncryptionPublicKey
 	if enc == "" {

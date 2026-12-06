@@ -26,7 +26,7 @@
 | E32-T9 Retention review: what classical ciphertext we keep, and for how long | done 2026-12-06 | inventory in `deploy/README.md`; `SEAL_V1_UNTIL` on relays; picking the date is open |
 | **Tier 2 — hybrid signatures (authenticity)** | | |
 | E32-T10 Spike: signature scheme and sizes (ML-DSA-65 vs SLH-DSA, where each goes) | done 2026-12-06 | Ed25519 + ML-DSA-65; documents and envelopes now, sign-in and manifests later. Phone benchmark open |
-| E32-T11 Identity document v2: hybrid-signed canonical form | open | v1 kept for old verifiers during transition |
+| E32-T11 Identity document v2: hybrid-signed canonical form | done 2026-12-06 | `pq_sig` statement (PCP-0013) beside the v1 document; relay succession rules; contact pins |
 | E32-T12 Hybrid signatures on envelopes, session proofs and sign-in | open | per T10's decision |
 | E32-T13 Contacts: pin the PQ keys; refuse downgrade for PQ-capable contacts | done 2026-12-04 | `pq` / `pinned_kem_key`; refused unless the user accepts (CLI `--accept-new-key`, web dialog, SDK `acceptDowngrade`) |
 | **Tier 3 — edges** | | |
@@ -377,12 +377,24 @@ already sign as the user with the Ed25519 JWK.
 
 ### E32-T11 — Identity document v2: hybrid-signed canonical form
 
-- [ ] `version: 2` canonical form includes the PQ signing key, the KEM key and both signatures
-- [ ] Publish v1 and v2 side by side during the transition (v1 for old verifiers, v2 for new
+- [x] `version: 2` canonical form includes the PQ signing key, the KEM key and both signatures.
+      Built as a `pq_sig` statement beside the v1 document instead of a new canonical form: its
+      ML-DSA signature covers the document's canonical bytes and its X-Wing key, and both keys
+      sign it, so one `id.json` serves both kinds of verifier
+- [x] Publish v1 and v2 side by side during the transition (v1 for old verifiers, v2 for new
       ones). Specify how resolvers prefer v2 and treat a v1-only document from a v2-capable ID as
-      a downgrade
-- [ ] Rotation (`previous_keys`) covers PQ keys
-- [ ] PCP-0002 update; shared vectors
+      a downgrade: old verifiers ignore `pq_sig`; resolvers refuse a broken one; contacts pin
+      `pinned_pq_sig_key` and refuse a document that loses it (CLI, SDK, web)
+- [x] Rotation (`previous_keys`) covers PQ keys: a new ML-DSA key needs the previous key's
+      signature (`previous_pq_signature`); the relay refuses documents that drop the statement
+- [x] PCP-0002 update; shared vectors: [PCP-0013](../conventions/pcp-0013-hybrid-signatures.md)
+      (extends PCP-0002), `pq-statements.json`; Go (circl) and TS (noble) produce identical
+      deterministic signatures
+
+Done: seed-derived ML-DSA-65 key (`poweur/v1/pq-sign`); `PUT /identities/{id}/pq`; CLI
+`identity create`, `key rotate` and `identity kem` publish it; SDK `createIdentity` and
+`ensureKEMPublished`; web vault signer holds the seed like the X-Wing seed. Identity documents
+may now be 32 KB. The email bridge's own identity publishes only its KEM statement for now.
 
 **Acceptance:** new verifiers require both signatures on v2 documents, and old verifiers are
 unaffected.

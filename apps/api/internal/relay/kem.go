@@ -74,6 +74,10 @@ func (s *Server) handleKEMStatementPut(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if pqBlocksKEMChange(ident.DocumentJSON) {
+		writeError(w, http.StatusConflict, "pq_statement_required", "this identity signs its document with a post-quantum key: change the kem statement through PUT /identities/{identity}/pq with a new pq_sig")
+		return
+	}
 	verifiedActor(r, identity)
 
 	updatedJSON, err := idpkg.AttachKEMStatement(ident.DocumentJSON, st)

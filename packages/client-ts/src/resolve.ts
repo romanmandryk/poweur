@@ -11,6 +11,7 @@
  */
 
 import { kemKeyHash, kemKeyOf } from "./kem.js";
+import { verifiedPQKey } from "./pqsig.js";
 import { parseDocument } from "./document.js";
 import type { DocumentStore } from "./document-store.js";
 import { stripKeyPrefix, withEd25519Prefix, withX25519Prefix, rfc3339 } from "./encoding.js";
@@ -19,8 +20,18 @@ import { defaultFetch } from "./http.js";
 import { validateIdentityName } from "./names.js";
 import type { IdentityDocument, ResolveResult, ResolveSource } from "./types.js";
 
+/**
+ * PCP-0013: a document carrying a post-quantum statement must carry a valid
+ * one. Its relay refuses anything else, so a broken one was altered.
+ */
+function checkPQ(document: IdentityDocument): IdentityDocument {
+  if (document.pq_sig) verifiedPQKey(document);
+  return document;
+}
+
 export const WELL_KNOWN_PATH = "/.well-known/poweur/id.json";
-export const MAX_DOCUMENT_BYTES = 16 * 1024;
+/** 32 KB: room for the X-Wing and ML-DSA-65 statements (PCP-0012, PCP-0013). */
+export const MAX_DOCUMENT_BYTES = 32 * 1024;
 export const DEFAULT_TIMEOUT_MS = 5_000;
 
 /** DNS TXT lookups, injected per runtime. */
@@ -190,7 +201,7 @@ async function fetchWellKnown(url: string, opts: ResolveOptions): Promise<Fetche
     clearTimeout(timer);
   }
   if (body.length > MAX_DOCUMENT_BYTES) {
-    throw new PoweurError("resolve_failed", "identity document exceeds 16KB");
+    throw new PoweurError("resolve_failed", "identity document exceeds 32KB");
   }
   let parsed: Record<string, unknown>;
   try {
@@ -202,9 +213,9 @@ async function fetchWellKnown(url: string, opts: ResolveOptions): Promise<Fetche
   const nested = parsed["identity_document"];
   if (nested) {
     const raw = typeof nested === "string" ? nested : JSON.stringify(nested);
-    return { document: parseDocument(raw, true), raw };
+    return { document: checkPQ(parseDocument(raw, true)), raw };
   }
-  return { document: parseDocument(body, true), raw: body };
+  return { document: checkPQ(parseDocument(body, true)), raw: body };
 }
 
 async function resolveWeb(identity: string, opts: ResolveOptions): Promise<FetchedDocument> {
