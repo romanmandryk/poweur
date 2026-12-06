@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { Bot, Check, Globe, Hexagon, Laptop, Monitor, Puzzle, ScrollText, Smartphone, Tablet, Usb, type LucideIcon } from "lucide-react";
 import { fingerprintOrKey, isSessionValid, lookupFediverseAccount, normalizeNostrPubkey, validATProtoDID, type Handles } from "@poweur/client";
 import { loadPolicy, loadProfile, savePolicy } from "../../actions/account";
+import { rewrapBrowserDrive } from "../../actions/files";
 import { blockEmailSender, disableEmail, loadEmail, saveEmailSettings, unblockEmailSender } from "../../actions/email";
 import { emailSettingsOf } from "../../lib/email";
 import { domainOf, handleOf } from "../../lib/identity";
@@ -750,8 +751,43 @@ export function openIdentityKeysPanel() {
         <br />
         _poweur-enc.{record.identity}
       </KvRow>
+      <DriveRewrap identity={record.identity} />
     </div>
   ));
+}
+
+/** Re-seals the drive post-quantum (EPIC-032 T6); safe to run again. */
+function DriveRewrap({ identity }: { identity: string }) {
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const run = async () => {
+    setBusy(true);
+    setStatus("Starting…");
+    try {
+      const res = await rewrapBrowserDrive(identity, (done) => setStatus(`Checked ${done} items…`));
+      const left = res.stale.length ? ` ${res.stale.length} links or shares must be recreated.` : "";
+      const classic = res.classical.length ? ` ${res.classical.length} shares stay classical until those people upgrade.` : "";
+      const chats = res.history?.logs ?? 0;
+      const messages = chats ? ` Re-sealed ${chats} conversations.` : "";
+      setStatus(res.resealed + res.rotated + res.reissued + chats === 0
+        ? "Your drive is already post-quantum."
+        : `Upgraded ${res.resealed + res.rotated} items and ${res.reissued} shares.${messages}${left}${classic} Old copies are deleted by the relay after its retention period.`);
+    } catch (err) {
+      setStatus(`${errorMessage(err)} — run it again to continue where it stopped.`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mt-4 border-t border-sep pt-3">
+      <SectionLabel>Drive encryption</SectionLabel>
+      <p className="text-[13px] text-muted">Re-seal your files' keys and your message history so a future quantum computer cannot open them. Your files are not re-uploaded.</p>
+      <Button id="btn-drive-rewrap" size="sm" className="mt-2.5" disabled={busy} onClick={() => void run()}>
+        Upgrade to post-quantum
+      </Button>
+      <p id="drive-rewrap-status" className="mt-2 min-h-5 text-[13px]">{status}</p>
+    </div>
+  );
 }
 
 export function openLookupPanel() {

@@ -145,7 +145,9 @@ func (s Share) Validate() error {
 			return err
 		}
 	}
-	if raw, err := base64.RawURLEncoding.Strict().DecodeString(s.NodePublic); err != nil || len(raw) != 32 || base64.RawURLEncoding.EncodeToString(raw) != s.NodePublic {
+	// 32 bytes: an X25519 key (older shares); 1216: the node's X-Wing key
+	// (NodeKEMPublic, EPIC-032).
+	if raw, err := base64.RawURLEncoding.Strict().DecodeString(s.NodePublic); err != nil || len(raw) != 32 && len(raw) != identity.XWingPublicKeySize || base64.RawURLEncoding.EncodeToString(raw) != s.NodePublic {
 		return errors.New("invalid node public key")
 	}
 	if s.Expires != "" && !validTime(s.Expires) || !validTime(s.Issued) {

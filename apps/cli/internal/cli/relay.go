@@ -70,6 +70,9 @@ type Message struct {
 	Timestamp string `json:"timestamp"`
 	Payload   string `json:"payload"`
 	Signature string `json:"signature"`
+	// PQSignature is ML-DSA-65 by the identity's pq_sig key over the same
+	// canonical string (PCP-0013 §6, EPIC-032 E32-T12).
+	PQSignature string `json:"pq_signature,omitempty"`
 	// Type is the optional envelope-level message type (EPIC-007
 	// sys.contact.*); plaintext so the recipient relay can route on it,
 	// and bound into the signature. Absent means `chat.text`.

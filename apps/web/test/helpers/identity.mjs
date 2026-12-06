@@ -20,7 +20,9 @@ export async function createWebIdentity(relayUrl, identity) {
 
   await createIdentity(identityApiFor(relayUrl), identity, {
     hosted: true,
-    keys: keyBytesFromJwks(identity, signingJWK, encJWK),
+    // With the seed, as the app registers: the document carries the X-Wing
+    // key statement (EPIC-032).
+    keys: keyBytesFromJwks(identity, signingJWK, encJWK, seed),
   });
 
   saveIdentityRecord(identity, {
@@ -33,11 +35,11 @@ export async function createWebIdentity(relayUrl, identity) {
     supportsPRF: true,
   });
 
-  return { identity, signingJWK, encJWK, publicKey, encPublicKey, wrapSecret };
+  return { identity, signingJWK, encJWK, publicKey, encPublicKey, wrapSecret, seed };
 }
 
 /** Make `identity` the unlocked, active one — what `clientFor()` needs. */
-export function unlock({ identity, signingJWK, encJWK }) {
-  setUnlockedKeys(identity, signingJWK, encJWK);
+export function unlock({ identity, signingJWK, encJWK, seed }) {
+  setUnlockedKeys(identity, signingJWK, encJWK, seed);
   setActiveIdentity(identity);
 }

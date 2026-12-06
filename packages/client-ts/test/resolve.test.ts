@@ -69,12 +69,12 @@ describe("web resolution", () => {
     ).rejects.toMatchObject({ code: "key_mismatch" });
   });
 
-  it("rejects a document larger than the 16KB cap", async () => {
+  it("rejects a document larger than the 32KB cap", async () => {
     const fetchImpl = (async () =>
-      new Response("x".repeat(17 * 1024), { status: 200 })) as unknown as typeof globalThis.fetch;
+      new Response("x".repeat(33 * 1024), { status: 200 })) as unknown as typeof globalThis.fetch;
     await expect(
       resolveIdentity(IDENTITY, { fetch: fetchImpl, skipDns: true }),
-    ).rejects.toThrow(/not found via web|exceeds 16KB/);
+    ).rejects.toThrow(/not found via web|exceeds 32KB/);
   });
 
   it("refuses private and loopback targets unless explicitly allowed", async () => {

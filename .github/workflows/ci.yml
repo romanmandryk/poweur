@@ -196,7 +196,10 @@ jobs:
             packages/identity/testdata/vectors/pow.json \
             packages/identity/testdata/vectors/pow-clamp.json \
             packages/identity/testdata/vectors/contacts.json \
-            packages/identity/testdata/vectors/inbox-policies.json
+            packages/identity/testdata/vectors/inbox-policies.json \
+            packages/identity/testdata/vectors/seal-v2.json \
+            packages/identity/testdata/vectors/xwing.json \
+            packages/identity/testdata/vectors/kem-statements.json
 
       - run: pnpm client:typecheck
       - run: pnpm client:build
@@ -415,6 +418,18 @@ jobs:
       - run: for script in deploy/*.sh; do bash -n "$script"; done
       - name: Validate Caddy
         run: docker run --rm -v "$PWD/deploy/infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.10.2-alpine caddy validate --config /etc/caddy/Caddyfile
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: apps/api/go.sum
+      # EPIC-032 T16: Caddy (the pinned image, default TLS settings) negotiates X25519MLKEM768.
+      - name: Caddy negotiates post-quantum TLS
+        run: |
+          if grep -nE '^\s*(curves|key_exchange)\b' deploy/infra/caddy/Caddyfile; then echo "the production Caddyfile narrows key exchange"; exit 1; fi
+          docker run -d --name caddy-tls -p 8443:8443 -v "$PWD/deploy/tests/caddy-tls/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.10.2-alpine
+          cd apps/api && go build -o /tmp/tls-pq-check ./cmd/tls-pq-check
+          for i in $(seq 1 30); do /tmp/tls-pq-check -insecure localhost:8443 && exit 0; sleep 1; done
+          docker logs caddy-tls; exit 1
 
   # Starts the Alloy, Loki, Prometheus and Grafana stack in Docker and sends real
   # telemetry through it: about a minute and a half, so nightly and by hand only.

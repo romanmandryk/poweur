@@ -298,7 +298,7 @@ and `count` must fit the page list exactly. Operations constrain the fields:
 |---|---|
 | `create` | no parent; node key; folder and name (both absent only for the drive root); a file's content key |
 | `replace` | parent; a file's new content only |
-| `move` | parent; new folder, new name and hash, node key re-sealed to the new folder; content unchanged |
+| `move` | parent; new folder, new name and hash, node key re-sealed to the new folder; a file may also re-seal its content key in place (the post-quantum re-wrap); content unchanged |
 | `rotate` | parent; new node key (and a file's new content key) at a higher generation; content re-encrypted |
 | `remove` | parent; nothing else, count 0 |
 
@@ -352,6 +352,63 @@ current choices:
   drive until E20-T17 leases exist.
 - **Trim** releases the chunks of trimmed records; the segments that hold them stay until
   journal compaction.
+- **Daily collection.** The relay runs GC on every drive once a day (listed under
+  `drives/-index/`). Superseded versions are kept for `DRIVE_RETENTION` (default 30 days),
+  then their manifests and the chunks only they used are deleted.
+- **Journal redaction** (EPIC-032 T6). Journal segments embed full manifests and shares and
+  are never deleted, because append records are read from them. So after GC the relay writes
+  a snapshot at the current sequence and rewrites the older segments without the name,
+  node-key and content-key envelopes of collected versions, and without the node key of
+  shares that were replaced. Then it deletes the older snapshots. A rewritten segment no
+  longer hash-chains, so from then on the drive loads from that snapshot or a newer one and
+  cannot be replayed from the first segment. Append records keep every byte.
+- **Replaced shares.** Revoking a share while a live share grants the same member (or link)
+  the same role on the same node at the same or a later generation drops it instead of
+  keeping a revoked copy. The live share proves the same authority, and no rotation is
+  forced.
+
+### Post-quantum re-wrap
+
+Drives written before EPIC-032 seal node keys, names and content keys with seal v1
+(X25519 only). A recorded copy could be opened by a future quantum computer. `poweur drive
+rewrap [path]` (CLI and TS CLI), `DriveFiles.rewrap` (SDK) and **Settings → Identity keys →
+Upgrade to post-quantum** (web) re-seal them with X-Wing and keep every key, so no content
+is re-encrypted or re-uploaded:
+
+- A node with a v1 envelope gets a move in place that re-seals its node key, name and
+  content key. The root gets a rotation version that keeps its key. Generations stay below
+  the root, and chunk encryption depends on them.
+- Key-bearing shares still sealed v1 are re-issued v2 and the old ones removed. A node
+  waiting for a rotation after a revocation is rotated (new keys) instead.
+- Nodes already post-quantum are skipped, so running it again resumes an interrupted run.
+- The old v1 wraps leave storage at the relay's next collection after `DRIVE_RETENTION`.
+
+Limits:
+
+- **Links** created before the upgrade cannot be re-sealed, because the relay and owner do
+  not hold the link secret. They are reported and must be recreated. Revoking one forces a
+  rotation, so its old wrap then covers only a retired key.
+- **Members without an X-Wing key** keep classical shares until they publish one. They are
+  reported and re-issued on the next run.
+- **Shares to groups** are re-issued v2 once the group's keyring is version 2 (`poweur group
+  rotate <group>` issues one); until then they stay classical.
+- **Append records** already written stay as written: records are content, not key wraps,
+  and cannot be re-sealed without the guests' keys. Message history is the exception, see
+  below.
+- **Bucket backups** older than the retention period still hold the old wraps. Expire them
+  (see `deploy/README.md`).
+
+#### Message history
+
+Conversation logs under `.poweur/private/messages` and `.poweur/private/read-state.json` are
+sealed to the owner's own key, v2 once the identity has an X-Wing key. `poweur history rewrap`
+(CLI and TS CLI), `MessageHistory.rewrap()` (SDK) and the same web button re-seal what is
+still v1. Append records cannot be rewritten, so each log holding a v1 record is copied to
+`<log>.rewrap` with every record re-sealed, the old log is removed and the copy takes its
+name. An interrupted run resumes: a leftover copy is discarded and redone, or renamed if the
+old log is already gone. At collection the relay drops the inline payloads of records whose
+log is removed or trimmed from the journal, so the old records leave storage too. Caches in
+the browser stay v1: they never leave the device.
 
 ## Public folders
 

@@ -23,7 +23,9 @@ export function strictBase64(value: string): Uint8Array {
   return bytes;
 }
 export function validatePayload(p: DriveSealedPayload): void {
-  for (const [value, size] of [[p.ephemeral_public_key, 32], [p.nonce, 12], [p.ciphertext, 0]] as const) {
+  // 32-byte ephemeral key for seal v1, the 1120-byte X-Wing encapsulation for v2.
+  const ephemeralSize = typeof p.ephemeral_public_key === "string" && p.ephemeral_public_key.length === 1494 ? 1120 : 32;
+  for (const [value, size] of [[p.ephemeral_public_key, ephemeralSize], [p.nonce, 12], [p.ciphertext, 0]] as const) {
     if (typeof value !== "string" || value.length > Math.ceil(MAX_CHUNK_BYTES * 4 / 3)) throw new Error("sealed field too large");
     const raw = strictBase64(value);
     if (size ? raw.length !== size : raw.length < 16 || raw.length > MAX_CHUNK_BYTES) throw new Error("invalid sealed field length");

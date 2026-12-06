@@ -48,3 +48,18 @@ export function signingKeyPath(keysDir: string, identity: string): string {
 export function encryptionKeyPath(keysDir: string, identity: string): string {
   return join(keysDir, `${identity}.enc`);
 }
+
+/** The master seed, as the Go CLI writes it (`poweur identity create`). */
+export function seedKeyPath(keysDir: string, identity: string): string {
+  return join(keysDir, `${identity}.seed`);
+}
+
+/** A random X-Wing seed, for identities without a master seed (PCP-0012). */
+export function kemKeyPath(keysDir: string, identity: string): string {
+  return join(keysDir, `${identity}.kem`);
+}
+
+/** A random ML-DSA-65 seed for identities without a master seed (PCP-0013). */
+export function pqKeyPath(keysDir: string, identity: string): string {
+  return join(keysDir, `${identity}.pq`);
+}

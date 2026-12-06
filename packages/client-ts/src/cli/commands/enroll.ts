@@ -13,6 +13,7 @@ import {
   formatShortCode,
   normalizeShortCode,
   pairingAppLink,
+  pairingKeyIsPostQuantum,
   pairingLink,
   parsePairingLink,
   type ApproverSession,
@@ -90,6 +91,7 @@ function toSession(f: NewDeviceFile): EnrollSession {
     ephemeralPublicKey: f.ephemeral_public_key,
     commitNonce: f.commit_nonce,
     revealed: Boolean(f.revealed),
+    postQuantum: pairingKeyIsPostQuantum(f.ephemeral_public_key),
   };
 }
 

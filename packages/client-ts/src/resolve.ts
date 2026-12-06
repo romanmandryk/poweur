@@ -10,6 +10,8 @@
  * `node:dns`, browsers use DNS-over-HTTPS. See `./node` and `./browser`.
  */
 
+import { kemKeyHash, kemKeyOf } from "./kem.js";
+import { verifiedPQKey } from "./pqsig.js";
 import { parseDocument } from "./document.js";
 import type { DocumentStore } from "./document-store.js";
 import { stripKeyPrefix, withEd25519Prefix, withX25519Prefix, rfc3339 } from "./encoding.js";
@@ -18,8 +20,18 @@ import { defaultFetch } from "./http.js";
 import { validateIdentityName } from "./names.js";
 import type { IdentityDocument, ResolveResult, ResolveSource } from "./types.js";
 
+/**
+ * PCP-0013: a document carrying a post-quantum statement must carry a valid
+ * one. Its relay refuses anything else, so a broken one was altered.
+ */
+function checkPQ(document: IdentityDocument): IdentityDocument {
+  if (document.pq_sig) verifiedPQKey(document);
+  return document;
+}
+
 export const WELL_KNOWN_PATH = "/.well-known/poweur/id.json";
-export const MAX_DOCUMENT_BYTES = 16 * 1024;
+/** 32 KB: room for the X-Wing and ML-DSA-65 statements (PCP-0012, PCP-0013). */
+export const MAX_DOCUMENT_BYTES = 32 * 1024;
 export const DEFAULT_TIMEOUT_MS = 5_000;
 
 /** DNS TXT lookups, injected per runtime. */
@@ -189,7 +201,7 @@ async function fetchWellKnown(url: string, opts: ResolveOptions): Promise<Fetche
     clearTimeout(timer);
   }
   if (body.length > MAX_DOCUMENT_BYTES) {
-    throw new PoweurError("resolve_failed", "identity document exceeds 16KB");
+    throw new PoweurError("resolve_failed", "identity document exceeds 32KB");
   }
   let parsed: Record<string, unknown>;
   try {
@@ -201,9 +213,9 @@ async function fetchWellKnown(url: string, opts: ResolveOptions): Promise<Fetche
   const nested = parsed["identity_document"];
   if (nested) {
     const raw = typeof nested === "string" ? nested : JSON.stringify(nested);
-    return { document: parseDocument(raw, true), raw };
+    return { document: checkPQ(parseDocument(raw, true)), raw };
   }
-  return { document: parseDocument(body, true), raw: body };
+  return { document: checkPQ(parseDocument(body, true)), raw: body };
 }
 
 async function resolveWeb(identity: string, opts: ResolveOptions): Promise<FetchedDocument> {
@@ -260,7 +272,7 @@ async function resolveWeb(identity: string, opts: ResolveOptions): Promise<Fetch
   throw failure;
 }
 
-async function resolveDns(identity: string, txt: TxtResolver): Promise<IdentityDocument> {
+async function resolveDns(identity: string, txt: TxtResolver): Promise<{ document: IdentityDocument; kemHash: string }> {
   const records = await txt.lookupTxt(`_poweur.${identity}`);
   let publicKey = "";
   for (const record of records) {
@@ -275,12 +287,15 @@ async function resolveDns(identity: string, txt: TxtResolver): Promise<IdentityD
   }
 
   let encryptionPublicKey = "";
+  let kemHash = "";
   try {
     for (const record of await txt.lookupTxt(`_poweur-enc.${identity}`)) {
       const value = record.trim();
-      if (value.startsWith("poweur-enckey=")) {
+      if (value.startsWith("poweur-enckey=") && !encryptionPublicKey) {
         encryptionPublicKey = withX25519Prefix(value.slice("poweur-enckey=".length));
-        break;
+      }
+      if (value.startsWith("poweur-kemhash=") && !kemHash) {
+        kemHash = value.slice("poweur-kemhash=".length);
       }
     }
   } catch {
@@ -295,7 +310,23 @@ async function resolveDns(identity: string, txt: TxtResolver): Promise<IdentityD
     updated_at: rfc3339(),
   };
   if (encryptionPublicKey) doc.encryption_public_key = encryptionPublicKey;
-  return doc;
+  return { document: doc, kemHash };
+}
+
+/**
+ * PCP-0012's DNS commitment: when DNS publishes `poweur-kemhash`, the web
+ * document must carry a valid kem statement for exactly that key. Twin of Go
+ * `checkKEMCommitment`.
+ */
+function checkKemCommitment(doc: IdentityDocument, dnsKemHash: string): void {
+  if (!dnsKemHash) return;
+  const key = kemKeyOf(doc);
+  if (!key) {
+    throw new PoweurError("key_mismatch", "post-quantum key mismatch between web and DNS sources: DNS commits to a key the document does not carry");
+  }
+  if (kemKeyHash(key) !== dnsKemHash) {
+    throw new PoweurError("key_mismatch", "post-quantum key mismatch between web and DNS sources");
+  }
 }
 
 /**
@@ -332,10 +363,11 @@ export async function resolveIdentity(
   const webDoc = web?.document ?? null;
 
   let dnsDoc: IdentityDocument | null = null;
+  let dnsKemHash = "";
   let dnsError: unknown;
   if (!opts.skipDns && opts.txt) {
     try {
-      dnsDoc = await resolveDns(name, opts.txt);
+      ({ document: dnsDoc, kemHash: dnsKemHash } = await resolveDns(name, opts.txt));
     } catch (error) {
       dnsError = error;
     }
@@ -350,6 +382,7 @@ export async function resolveIdentity(
     if (stripKeyPrefix(web.document.public_key) !== stripKeyPrefix(dnsDoc.public_key)) {
       throw new PoweurError("key_mismatch", "identity key mismatch between web and DNS sources");
     }
+    checkKemCommitment(web.document, dnsKemHash);
     result = { document: web.document, source: "both" as ResolveSource, raw: web.raw };
   } else if (web) {
     result = { document: web.document, source: "web", raw: web.raw };

@@ -62,7 +62,7 @@ describe("TypeScript client ↔ real relay (messaging)", () => {
     const sent = await alice.client.send(bob.identity, "hello from typescript");
     expect(sent.message.session_id).toBeTruthy();
     expect(sent.message.session_proof).toBeTruthy();
-    expect(sent.message.encryption?.alg).toBe("x25519-chacha20-poly1305");
+    expect(sent.message.encryption?.alg).toBe("xwing-chacha20-poly1305");
     // Never plaintext on the wire.
     expect(sent.message.payload).not.toContain("hello from typescript");
 

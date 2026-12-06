@@ -31,6 +31,7 @@ type fakePushService struct {
 
 	mu       sync.Mutex
 	received []PushPayload
+	raw      [][]byte
 	headers  []http.Header
 }
 
@@ -50,6 +51,7 @@ func newFakePushService(t *testing.T) *fakePushService {
 		_ = json.Unmarshal(plain, &payload)
 		f.mu.Lock()
 		f.received = append(f.received, payload)
+		f.raw = append(f.raw, plain)
 		f.headers = append(f.headers, r.Header.Clone())
 		status := f.status
 		f.mu.Unlock()
@@ -408,5 +410,40 @@ func TestPushSignInPromptSeparately(t *testing.T) {
 	}
 	if raw, _ := json.Marshal(got[auth]); strings.Contains(string(raw), "bridge") {
 		t.Fatalf("the prompt push names its sender: %s", raw)
+	}
+}
+
+// EPIC-032 T14: Web Push is sealed with P-256 (RFC 8291), which a quantum
+// computer breaks, so a recorded push must say nothing beyond "something
+// arrived": exactly these fields, no sender, subject, body or message id.
+func TestPushPayloadCarriesOnlyAWakeUp(t *testing.T) {
+	server, ts := newTestRelay(t)
+	enablePush(t, server)
+	alice := registerTestIdentity(t, server, ts, "alice.poweur.net")
+	fake := newFakePushService(t)
+	pushCall(t, ts, alice, "subscribe", testFingerprint, fake.subscription())
+	server.inbox.Add(alice.name, storage.StoredMessage{ID: "msg_secret_id", Sender: "bob.poweur.net", Recipient: alice.name, Payload: "secret-ciphertext"}, 100)
+	server.notify(alice.name, "message", "msg_secret_id")
+	server.WaitPush()
+	fake.mu.Lock()
+	raw := append([][]byte(nil), fake.raw...)
+	fake.mu.Unlock()
+	if len(raw) != 1 {
+		t.Fatalf("pushes: %d", len(raw))
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw[0], &fields); err != nil {
+		t.Fatal(err)
+	}
+	allowed := map[string]bool{"v": true, "identity": true, "kind": true, "count": true, "ts": true}
+	for k := range fields {
+		if !allowed[k] {
+			t.Errorf("push payload field %q is more than a wake-up", k)
+		}
+	}
+	for _, leak := range []string{"bob", "msg_secret_id", "secret-ciphertext"} {
+		if strings.Contains(string(raw[0]), leak) {
+			t.Errorf("push payload contains %q: %s", leak, raw[0])
+		}
 	}
 }

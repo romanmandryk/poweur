@@ -57,6 +57,7 @@ export async function savePolicy(document: InboxPolicy) {
   // The email block is the Email setting's to change; whatever is saved here keeps it.
   const email = document.email ?? useData.getState().policy.doc?.email;
   const args: unknown[] = [document.mode, document.anonymous, document.read_receipts, trusted, email];
+  if (document.require_pq) args.push({ requirePQ: true });
   while (args.length > 3 && args.at(-1) === undefined) args.pop();
   await client.setPolicy(...args);
   await loadPolicy({ force: true });

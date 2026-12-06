@@ -27,6 +27,10 @@ type Message struct {
 	Timestamp string `json:"timestamp"`
 	Payload   string `json:"payload"`
 	Signature string `json:"signature"`
+	// PQSignature is the optional ML-DSA-65 signature by the sender's
+	// pq_sig key over the same canonical string (PCP-0013 §6, EPIC-032
+	// E32-T12). Outside the canonical string, like Signature.
+	PQSignature string `json:"pq_signature,omitempty"`
 	// Type is the optional envelope-level message type (EPIC-007
 	// `sys.contact.*`). Plaintext by design: the relay routes on it (policy
 	// enforcement) without reading the E2E-encrypted payload. Absent means

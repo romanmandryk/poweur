@@ -195,6 +195,14 @@ func (s *Server) handleIdentityRotate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_identity_document", "previous_keys must include the old public key")
 		return
 	}
+	if code, detail, ok := checkDocumentKEM(doc, ident.DocumentJSON); !ok {
+		writeError(w, http.StatusBadRequest, code, detail)
+		return
+	}
+	if code, detail, ok := checkDocumentPQ(doc, ident.DocumentJSON); !ok {
+		writeError(w, http.StatusBadRequest, code, detail)
+		return
+	}
 
 	enc := req.EncryptionPublicKey
 	if enc == "" {

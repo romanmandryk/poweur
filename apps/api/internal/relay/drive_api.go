@@ -78,9 +78,10 @@ func newDriveEngine(store provider.Store, s *Server) *engine.Engine {
 		Keys: func(ctx context.Context, identity string) (ed25519.PublicKey, error) {
 			return s.resolveIdentityPublicKey(ctx, identity)
 		},
-		Quota:    s.storageQuota,
-		OnCommit: s.notifyDriveChange,
-		Groups:   s.resolveGroup,
+		Quota:     s.storageQuota,
+		Retention: s.cfg.DriveRetention,
+		OnCommit:  s.notifyDriveChange,
+		Groups:    s.resolveGroup,
 	})
 }
 

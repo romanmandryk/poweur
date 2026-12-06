@@ -251,7 +251,7 @@ func runGroupSend(args []string, stdout, stderr io.Writer) int {
 	// group conversation quietly incomplete for everyone in it.
 	batch := GroupFanoutRequest{Group: group, Epoch: roster.Epoch}
 	for _, member := range recipients {
-		encPub, err := identity.LookupEncryptionKey(ctx, member)
+		encPub, resolved, err := identity.LookupEncryptionKeyCached(ctx, member)
 		if err != nil {
 			fmt.Fprintf(stderr, "cannot look up encryption key for group member %s: %v\n", member, err)
 			return 1
@@ -260,7 +260,7 @@ func runGroupSend(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "group member %s has no published encryption key; refusing to send in plaintext.\n", member)
 			return 1
 		}
-		sealed, err := cryptoe2e.Encrypt(encPub, []byte(plaintext))
+		sealAlg, sealed, err := cryptoe2e.EncryptFor(cryptoe2e.RecipientKeysFor(encPub, recipientDocument(ctx, cfg, member, resolved)), []byte(plaintext))
 		if err != nil {
 			fmt.Fprintf(stderr, "encrypt for %s: %v\n", member, err)
 			return 1
@@ -276,12 +276,13 @@ func runGroupSend(args []string, stdout, stderr io.Writer) int {
 			ExpiresAt: *expiresAt,
 			Metadata:  metadata,
 			Encryption: &EncryptionMeta{
-				Alg:                cryptoe2e.AlgName,
+				Alg:                sealAlg,
 				EphemeralPublicKey: sealed.EphemeralPublicKey,
 				Nonce:              sealed.Nonce,
 			},
 		}
 		msg.Signature = signMessage(senderPriv, msg)
+		msg.PQSignature = pqSignMessage(msg)
 		batch.Envelopes = append(batch.Envelopes, msg)
 	}
 

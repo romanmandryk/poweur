@@ -18,6 +18,7 @@ An Poweur ID message is a JSON object that carries the sender identity, recipien
 | `timestamp` | string | ISO 8601 UTC timestamp of message creation (`2026-03-28T12:00:00Z`) |
 | `payload` | string | Base64url of the AEAD ciphertext (always — plaintext is rejected) |
 | `signature` | string | Base64-encoded Ed25519 signature over the canonical fields |
+| `pq_signature` | string | Optional. Base64-encoded ML-DSA-65 signature by the sender identity's post-quantum key over the same canonical string. See [Post-quantum signature](#post-quantum-signature) |
 | `session_id` | string | Optional. Identifies the short-lived session whose key signed this message |
 | `session_proof` | object | Optional. Self-contained proof that the session key was authorized by the identity key. See [Session Proof](#session-proof) |
 | `encryption` | object | **Required.** End-to-end encryption envelope (`alg`, `ephemeral_public_key`, `nonce`). See [End-to-End Encryption](#end-to-end-encryption) |
@@ -145,6 +146,19 @@ When a relay receives a message, it verifies as follows:
 5. If verification fails, reject with `401 Unauthorized`.
 
 Relays forwarding messages on behalf of another relay do **not** re-sign. The sending relay MUST attach `session_proof` to a session-signed envelope before forwarding it to a peer relay, so the peer can verify without sharing session state. Clients MAY also attach the proof directly so the first hop can verify without any cross-relay API call.
+
+## Post-quantum signature
+
+Senders whose identity publishes an ML-DSA-65 key (a `pq_sig` statement, PCP-0013) also sign
+the canonical string with it, using the ML-DSA context `poweur/message/v1`, and put the result
+in `pq_signature`. It is not part of the canonical string. Session-signed envelopes carry it
+too: the session key is Ed25519 only, so the identity's ML-DSA key signs.
+
+- The relay checks it when present, against the ML-DSA key in the sender's document, and
+  refuses a failure with `401 invalid_pq_signature`. It does not require it.
+- A recipient that pinned the sender's ML-DSA key (`pinned_pq_sig_key`) requires it: an
+  envelope signed with Ed25519 alone is not opened, because that is all someone who forged
+  the classical key could send. See PCP-0013 §6.
 
 ## Session Proof
 

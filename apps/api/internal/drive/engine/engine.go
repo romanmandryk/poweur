@@ -61,6 +61,8 @@ type driveHandle struct {
 	// It has its own lock so reads fetch from the store without holding mu.
 	cacheMu   sync.Mutex
 	manifests map[string]drive.Manifest
+	// indexed is set once the drive is listed under drives/-index/.
+	indexed bool
 }
 
 // New returns an engine over opts.Store.
@@ -117,7 +119,73 @@ func (e *Engine) open(ctx context.Context, driveID string) (*driveHandle, error)
 		h.st = st
 	}
 	h.st.groups = e.opts.Groups
+	if !h.indexed && h.st.Seq > 0 {
+		// One create-only marker per drive, so collection can find every
+		// drive without listing the bucket's chunks.
+		_, err := e.opts.Store.PutIf(ctx, driveIndexDir+strings.TrimSuffix(strings.TrimPrefix(prefix, "drives/"), "/"), []byte(driveID), "")
+		h.indexed = err == nil || errors.Is(err, provider.ErrPrecondition)
+	}
 	return h, nil
+}
+
+// driveIndexDir sits inside the drives/ layout; no identity directory can
+// start with a hyphen (DNS labels cannot), so it never names a drive.
+const driveIndexDir = "drives/-index/"
+
+// Drives lists the drives this store holds, from the index each drive
+// joins when it is first opened with a journal.
+func (e *Engine) Drives(ctx context.Context) ([]string, error) {
+	var out []string
+	cursor := ""
+	for {
+		page, err := e.opts.Store.List(ctx, driveIndexDir, cursor, 1000)
+		if err != nil {
+			return nil, err
+		}
+		for _, obj := range page.Objects {
+			dir := strings.TrimPrefix(obj.Key, driveIndexDir)
+			id := strings.ReplaceAll(dir, "__", ".")
+			if prefix, err := drivePrefix(id); err == nil && prefix == "drives/"+dir+"/" {
+				out = append(out, id)
+			}
+		}
+		if page.Next == "" {
+			return out, nil
+		}
+		cursor = page.Next
+	}
+}
+
+// CollectAll runs Collect on every indexed drive, dropping drives it had to
+// load so a sweep does not keep the whole store in memory. It returns the
+// totals and the first error, and carries on past failing drives.
+func (e *Engine) CollectAll(ctx context.Context) (CollectResult, error) {
+	ids, err := e.Drives(ctx)
+	if err != nil {
+		return CollectResult{}, err
+	}
+	var total CollectResult
+	var first error
+	for _, id := range ids {
+		e.mu.Lock()
+		_, cached := e.drives[id]
+		e.mu.Unlock()
+		r, err := e.Collect(ctx, id)
+		if err != nil && first == nil {
+			first = err
+		}
+		total.Versions += r.Versions
+		total.Chunks += r.Chunks
+		total.Orphans += r.Orphans
+		total.Freed += r.Freed
+		total.Redacted += r.Redacted
+		if !cached {
+			e.mu.Lock()
+			delete(e.drives, id)
+			e.mu.Unlock()
+		}
+	}
+	return total, first
 }
 
 // Forget drops every cached drive; the next access reloads from the store.

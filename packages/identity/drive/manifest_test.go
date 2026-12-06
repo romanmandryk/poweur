@@ -146,6 +146,11 @@ func TestManifestOperationShapes(t *testing.T) {
 			m.Operation, m.Parent, m.Version, m.ContentKey = OpMove, mV1, mV2, nil
 			return m
 		},
+		"move re-sealing the content key": func() Manifest {
+			m := base
+			m.Operation, m.Parent, m.Version = OpMove, mV1, mV2
+			return m
+		},
 		"rotate": func() Manifest {
 			m := base
 			m.Operation, m.Parent, m.Version, m.Folder, m.Name, m.NameHash, m.Generation = OpRotate, mV1, mV2, "", nil, "", 2
@@ -173,6 +178,9 @@ func TestManifestOperationShapes(t *testing.T) {
 		"replace renames":          func(m *Manifest) { m.Operation, m.Parent, m.Version = OpReplace, mV1, mV2 },
 		"remove keeps content": func(m *Manifest) {
 			m.Operation, m.Parent, m.Version, m.Folder, m.Name, m.NameHash, m.NodeKey, m.ContentKey = OpRemove, mV1, mV2, "", nil, "", nil, nil
+		},
+		"folder move with a content key": func(m *Manifest) {
+			m.Operation, m.Parent, m.Version, m.Kind, m.Mode, m.Count, m.Pages = OpMove, mV1, mV2, KindFolder, "", 0, []string{}
 		},
 		"unknown operation":  func(m *Manifest) { m.Operation = "append" },
 		"count beyond pages": func(m *Manifest) { m.Count = PageSize + 1 },
@@ -350,7 +358,9 @@ func TestManifestPublic(t *testing.T) {
 		"file without key":    func(m *Manifest) { m.PlainKey = "" },
 		"public root":         func(m *Manifest) { m.Folder = ""; m.NameHash = PublicNameHash("", m.PlainName) },
 		"rotated":             func(m *Manifest) { m.Generation = 2 },
-		"rotation":            func(m *Manifest) { m.Operation, m.Parent, m.PlainName, m.NameHash, m.Folder = OpRotate, mV1, "", "", "" },
+		"rotation": func(m *Manifest) {
+			m.Operation, m.Parent, m.PlainName, m.NameHash, m.Folder = OpRotate, mV1, "", "", ""
+		},
 	} {
 		c := m
 		mutate(&c)

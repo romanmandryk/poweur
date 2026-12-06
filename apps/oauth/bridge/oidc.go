@@ -90,9 +90,9 @@ func (s *Server) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 		"response_modes_supported":                         []string{"query"},
 		"grant_types_supported":                            []string{"authorization_code"},
 		"subject_types_supported":                          []string{s.cfg.SubjectType},
-		"id_token_signing_alg_values_supported":            []string{"RS256"},
+		"id_token_signing_alg_values_supported":            []string{"RS256", "ES384"},
 		"token_endpoint_auth_methods_supported":            []string{AuthSecretBasic, AuthSecretPost, AuthPrivateJWT, AuthNone},
-		"token_endpoint_auth_signing_alg_values_supported": []string{"RS256", "ES256", "EdDSA"},
+		"token_endpoint_auth_signing_alg_values_supported": []string{"RS256", "ES256", "ES384", "EdDSA"},
 		// Revocation needs no client authentication: holding the token is the proof (RFC 7009 §2.1,
 		// IndieAuth). A client that does authenticate is still served, but advertising only "none"
 		// tells every client they can revoke without credentials.
@@ -676,7 +676,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		idClaims["nonce"] = grant.Nonce
 	}
 	addClaims(idClaims, grant.Claims)
-	idToken, err := s.keys.Sign(idClaims)
+	idToken, err := s.keys.SignWith(c.IDTokenAlg, idClaims)
 	if err != nil {
 		writeOAuthError(w, http.StatusInternalServerError, "server_error", "could not sign the ID token")
 		return

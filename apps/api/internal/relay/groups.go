@@ -262,6 +262,9 @@ func (s *Server) handleGroupMessagesPost(w http.ResponseWriter, r *http.Request)
 		if !s.validateGroupEnvelope(w, r, group, req.Envelopes[i], req.Envelopes[0]) {
 			return
 		}
+		if !s.admitEnvelopePQ(w, r, &req.Envelopes[i]) {
+			return
+		}
 	}
 
 	// Rate limit once per fan-out, charged to the verified sender. Charging
@@ -314,6 +317,12 @@ func (s *Server) deliverGroupEnvelope(ctx context.Context, group idpkg.ShareGrou
 		// contact of every other member would make groups useless for the
 		// case they exist for. This relay can only make that call because it
 		// verified the membership document itself, moments ago.
+		// require_pq (PCP-0012 §4) is not consent but a floor, so it holds.
+		if !s.admitsSeal(ctx, msg.Recipient, msg.Encryption.Alg) {
+			out.Status = "pq_required"
+			out.Detail = pqRequiredDetail
+			return out
+		}
 		if !s.enqueue(msg) {
 			out.Status = "inbox_full"
 			out.Detail = "recipient inbox is full"
@@ -356,6 +365,10 @@ func (s *Server) validateGroupEnvelope(w http.ResponseWriter, r *http.Request, g
 		msg.Encryption.EphemeralPublicKey == "" || msg.Encryption.Nonce == "" {
 		writeError(w, http.StatusBadRequest, "encryption_required",
 			"messages must be end-to-end encrypted (alg, ephemeral_public_key, nonce required)")
+		return false
+	}
+	if detail := checkSealShape(msg.Encryption.Alg, msg.Encryption.EphemeralPublicKey); detail != "" {
+		writeError(w, http.StatusBadRequest, "invalid_encryption", detail)
 		return false
 	}
 	if !validateEnvelopeExtensions(w, msg) {

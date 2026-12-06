@@ -114,4 +114,13 @@ describe("PolicyControls", () => {
     fireEvent.change($("#policy-trusted-auth"), { target: { value: "" } });
     expect(controls().value()).not.toHaveProperty("trusted_auth_services");
   });
+
+  it("writes require_pq only when it is on (EPIC-032)", () => {
+    const { controls, $ } = setup({ mode: "open" });
+    expect(controls().value()).not.toHaveProperty("require_pq");
+    fireEvent.click($("#policy-require-pq"));
+    expect(controls().value().require_pq).toBe(true);
+    const again = setup({ mode: "open", require_pq: true });
+    expect(again.controls().value().require_pq).toBe(true);
+  });
 });

@@ -461,7 +461,7 @@ export async function createIdentity(intent: ClaimIntent, { onNameRefused }: { o
     setLoading(true, "Registering identity…");
     const registered: any = await registerIdentity(identityApiFor(relayUrl) as any, identity, {
       hosted,
-      keys: keyBytesFromJwks(identity, sigPriv, encPriv),
+      keys: keyBytesFromJwks(identity, sigPriv, encPriv, seed),
       ...(hosted ? {} : { dnsProvider: provider, dnsToken }),
       ...(intent.inviteCode ? { inviteCode: intent.inviteCode } : {}),
       // A relay may gate signup behind proof-of-work (EPIC-014); say so.

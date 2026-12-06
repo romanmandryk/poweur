@@ -8,7 +8,7 @@ import (
 )
 
 func TestDriveStoreFollowsDataDir(t *testing.T) {
-	cfg := config.Config{ListenAddr: ":0", RelayAddress: "relay.test", DataDir: t.TempDir(), StorageProvider: config.StorageFS}
+	cfg := config.Config{ListenAddr: ":0", RelayAddress: "relay.test", DataDir: relayTempDir(t), StorageProvider: config.StorageFS}
 	server := NewServer(cfg, &fakeResolver{}, dns.NewProviderFactory(cfg))
 	if server.DriveError() != nil || server.Drive() == nil {
 		t.Fatal(server.DriveError())

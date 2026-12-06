@@ -18,6 +18,7 @@ export function fakeClient(overrides: Record<string, unknown> = {}) {
   const contactsApi = {
     load: vi.fn(async () => ({ contacts: [] as any[] })),
     checkPin: vi.fn(async () => ({ status: "unpinned" }) as any),
+    checkPQPin: vi.fn(async () => ({ status: "not_contact", postQuantum: true }) as any),
     set: vi.fn(async () => {}),
     repin: vi.fn(async () => {}),
     remove: vi.fn(async () => {}),

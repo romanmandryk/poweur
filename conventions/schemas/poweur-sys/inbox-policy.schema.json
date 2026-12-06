@@ -101,6 +101,10 @@
         "allow"
       ],
       "additionalProperties": false
+    },
+    "require_pq": {
+      "type": "boolean",
+      "description": "PCP-0012 §4: refuse envelopes not sealed xwing-chacha20-poly1305 (422 pq_required)"
     }
   },
   "additionalProperties": false

@@ -34,6 +34,9 @@ export function previewFor(message) {
  * own meta line instead.
  */
 export function bodyFor(message) {
+  // The sender signs with a post-quantum key and this envelope does not
+  // (PCP-0013 §6): someone may have forged the classical signature.
+  if (message.pqRefused) return "⚠️ Not opened: missing its post-quantum signature, so it may be forged";
   if (message.plaintext == null) return "🔒 Could not decrypt";
   if (normalizeMessageType(message.type) === MSG_TYPE_CHAT_ATTACHMENT) {
     let name = message.metadata?.attachment_name || "";

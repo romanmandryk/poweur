@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -38,8 +39,11 @@ type historyStore struct {
 	priv     ed25519.PrivateKey
 	// encPriv is the identity's X25519 private key: history is sealed to the
 	// owner's own encryption key, so this both seals and opens.
-	encPriv  []byte
-	encPub   []byte
+	encPriv []byte
+	encPub  []byte
+	// kemSeed is the identity's X-Wing seed (PCP-0012): when present, new
+	// history documents are sealed with v2 (EPIC-032 E32-T19).
+	kemSeed  []byte
 	files    *driveclient.Files
 	private  *driveclient.File
 	messages *driveclient.File
@@ -61,9 +65,10 @@ func openHistoryStore(useIdentity string) (*historyStore, error) {
 	if err != nil {
 		return nil, err
 	}
+	kemSeed, _ := identity.LoadKEMSeed(cfg.KeysDir, identityValue)
 	return &historyStore{
 		relayURL: cfg.RelayURL, identity: identityValue, priv: priv,
-		encPriv: encPriv, encPub: encPub,
+		encPriv: encPriv, encPub: encPub, kemSeed: kemSeed,
 	}, nil
 }
 
@@ -74,13 +79,20 @@ func (h *historyStore) seal(doc any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	sealed, err := cryptoe2e.Encrypt(h.encPub, plaintext)
+	keys := idpkg.RecipientKeys{X25519: h.encPub}
+	// The test switch writes history the way clients before EPIC-032 did.
+	if len(h.kemSeed) > 0 && os.Getenv("POWEUR_TEST_DRIVE_CLASSICAL_SEALS") != "1" {
+		if keys.KEM, err = idpkg.XWingPublicKey(h.kemSeed); err != nil {
+			return nil, err
+		}
+	}
+	alg, sealed, err := idpkg.SealFor(keys, plaintext, idpkg.MessageSealDomain, nil)
 	if err != nil {
 		return nil, err
 	}
 	return json.MarshalIndent(idpkg.SealedDocument{
 		Version:            idpkg.HistoryVersion,
-		Alg:                cryptoe2e.AlgName,
+		Alg:                alg,
 		EphemeralPublicKey: sealed.EphemeralPublicKey,
 		Nonce:              sealed.Nonce,
 		Ciphertext:         sealed.Ciphertext,
@@ -93,7 +105,7 @@ func (h *historyStore) open(raw []byte, into any) error {
 	if err != nil {
 		return err
 	}
-	plaintext, err := cryptoe2e.Decrypt(h.encPriv, cryptoe2e.EncryptedPayload{
+	plaintext, err := cryptoe2e.DecryptAny(cryptoe2e.DecryptKeys{X25519: h.encPriv, KEM: h.kemSeed}, doc.Alg, cryptoe2e.EncryptedPayload{
 		Ciphertext:         doc.Ciphertext,
 		EphemeralPublicKey: doc.EphemeralPublicKey,
 		Nonce:              doc.Nonce,
@@ -183,6 +195,15 @@ func runHistory(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx := context.Background()
 	peer := strings.ToLower(fs.Arg(0))
+	// Peers are domain names, so a bare "rewrap" is never one.
+	if peer == "rewrap" {
+		res, err := store.rewrap(ctx)
+		if err != nil {
+			fmt.Fprintf(stderr, "%v (run it again to resume)\n", err)
+			return 1
+		}
+		return writeOutput(stdout, *jsonOut, res, fmt.Sprintf("re-sealed %d conversations (%d messages), %d already post-quantum, read state re-sealed: %v\n", res.Logs, res.Records, res.Unchanged, res.ReadState))
+	}
 	var positions map[string]uint64
 	var records []idpkg.HistoryRecord
 	if *before > 0 {

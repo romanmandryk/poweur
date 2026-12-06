@@ -37,3 +37,5 @@ Schema URLs retain their historical namespace during the storage transition.
 | [pcp-0009](pcp-0009-subject-lines.md) | Subject lines (`body_format: headers-v1`) | experimental |
 | [pcp-0010](pcp-0010-email-bridge.md) | Email bridge (`email.*`, `email.json`) | experimental |
 | [pcp-0011](pcp-0011-handles.md) | Handles on other networks (`handles.json`: Bluesky, Nostr, Fediverse) | experimental |
+| [pcp-0012](pcp-0012-hybrid-seal.md) | Hybrid post-quantum seal (`xwing-chacha20-poly1305`) and the `kem` key statement | draft |
+| [pcp-0013](pcp-0013-hybrid-signatures.md) | Hybrid post-quantum signatures (Ed25519 + ML-DSA-65): the `pq_sig` statement, envelope signatures, pins | draft |

@@ -36,6 +36,11 @@ export interface Message {
   payload: string;
   signature: string;
   /**
+   * ML-DSA-65 by the sender's `pq_sig` key over the same canonical string
+   * (PCP-0013 §6, EPIC-032 E32-T12). Outside the canonical string.
+   */
+  pq_signature?: string;
+  /**
    * Envelope-level type; bound into the signature. Absent means
    * `chat.text` — see `normalizeMessageType`. `sys.*` is reserved for the
    * platform and a relay refuses an unregistered one.
@@ -68,6 +73,12 @@ export interface InboxMessage extends Message {
   plaintext: string | null;
   subject?: string;
   decryptError?: string;
+  /**
+   * Set when the sender is pinned as post-quantum capable and this envelope
+   * lacks a valid `pq_signature` (PCP-0013 §6): the message may be forged,
+   * so `plaintext` is withheld.
+   */
+  pqRefused?: string;
 }
 
 export const ACK_TYPE_DELIVERY = "ack";
@@ -113,6 +124,30 @@ export interface IdentityDocument {
   moved_to?: string;
   updated_at: string;
   signature?: string;
+  /** Post-quantum (X-Wing) key statement, PCP-0012. Outside the canonical bytes. */
+  kem?: KEMStatement;
+  /** PCP-0013: the identity's ML-DSA-65 key, holding the document under it. */
+  pq_sig?: PQStatement;
+}
+
+/** PCP-0012 §3: an identity's X-Wing key, signed by its document key. */
+export interface KEMStatement {
+  alg: string;
+  public_key: string;
+  created_at: string;
+  signature: string;
+}
+
+/** PCP-0013: an identity's ML-DSA-65 key, signed by both its keys. */
+export interface PQStatement {
+  alg: string;
+  public_key: string;
+  created_at: string;
+  document_hash: string;
+  kem_hash?: string;
+  signature: string;
+  pq_signature: string;
+  previous_pq_signature?: string;
 }
 
 /** `stale`: a stored document, returned because the identity could not be fetched. */
@@ -318,6 +353,12 @@ export interface Contact {
   tags?: string[];
   added_at?: string;
   source?: string;
+  /** Set the first time a valid kem statement is seen (PCP-0012 §4); only the user clears it. */
+  pq?: boolean;
+  /** "sha256:<base64url>" of the contact's X-Wing key. */
+  pinned_kem_key?: string;
+  /** Reserved for the hybrid identity key (E32-T11). */
+  pinned_pq_sig_key?: string;
 }
 
 export interface ContactsFile {
@@ -440,6 +481,11 @@ export interface InboxPolicy {
   trusted_auth_services?: string[];
   /** The email bridge whose `email.*` messages are admitted (EPIC-023). */
   email?: { allow: boolean; bridge?: string };
+  /**
+   * Refuse envelopes not sealed with seal v2 (PCP-0012 §4): the relay answers
+   * `422 pq_required`.
+   */
+  require_pq?: boolean;
 }
 
 /** System message types the relay routes on (EPIC-007). */

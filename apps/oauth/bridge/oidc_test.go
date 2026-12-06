@@ -43,12 +43,16 @@ func TestDiscoveryAndJWKS(t *testing.T) {
 	}
 
 	var set JWKS
-	if err := json.Unmarshal([]byte(b.get("/jwks.json").body), &set); err != nil || len(set.Keys) != 1 {
+	if err := json.Unmarshal([]byte(b.get("/jwks.json").body), &set); err != nil || len(set.Keys) != 2 {
 		t.Fatalf("jwks = %v %v", set, err)
 	}
 	k := set.Keys[0]
 	if k.Kty != "RSA" || k.Alg != "RS256" || k.Kid == "" || k.D != "" || k.P != "" {
 		t.Fatalf("published key = %+v", k)
+	}
+	// ES384 beside it (EPIC-032 T15).
+	if ec := set.Keys[1]; ec.Kty != "EC" || ec.Alg != "ES384" || ec.Crv != "P-384" || ec.D != "" {
+		t.Fatalf("published EC key = %+v", ec)
 	}
 }
 

@@ -13,10 +13,12 @@ import { describe, expect, it } from "vitest";
 import { fromBase64, toBase64url, utf8 } from "../src/encoding.js";
 import {
   SEED_INFO_ENCRYPTION,
+  SEED_INFO_KEM,
   SEED_INFO_SIGNING,
   SEED_INFO_VAULT,
   SEED_LEN,
   deriveEncryptionKey,
+  deriveKEMKey,
   deriveSeedKey,
   deriveSigningKey,
   deriveVaultKey,
@@ -32,12 +34,14 @@ interface SeedVector {
   encryption_public_key: string;
   encryption_private_key: string;
   vault_key: string;
+  kem_seed: string;
+  kem_public_key: string;
   signature: string;
 }
 
 interface SeedVectorFile {
   message: string;
-  info: { signing: string; encryption: string; vault: string };
+  info: { signing: string; encryption: string; vault: string; kem: string };
   vectors: SeedVector[];
 }
 
@@ -52,6 +56,7 @@ describe("seed derivation — Go conformance", () => {
     expect(file.info.signing).toBe(SEED_INFO_SIGNING);
     expect(file.info.encryption).toBe(SEED_INFO_ENCRYPTION);
     expect(file.info.vault).toBe(SEED_INFO_VAULT);
+    expect(file.info.kem).toBe(SEED_INFO_KEM);
   });
 
   for (const v of file.vectors) {
@@ -72,6 +77,12 @@ describe("seed derivation — Go conformance", () => {
 
       it("derives Go's vault key", () => {
         expect(toBase64url(deriveVaultKey(seed))).toBe(v.vault_key);
+      });
+
+      it("derives Go's X-Wing key (PCP-0012)", () => {
+        const kem = deriveKEMKey(seed);
+        expect(toBase64url(kem.seed)).toBe(v.kem_seed);
+        expect(`xwing:${toBase64url(kem.publicKey)}`).toBe(v.kem_public_key);
       });
 
       // Byte equality alone would not catch a key that cannot actually sign.

@@ -1,7 +1,7 @@
 /** Browser key-custody and relay plumbing for storage-v2 drives. */
 import { RelayClient, fromBase64 } from "@poweur/client";
 import { IndexedDBChunkCache } from "@poweur/client/browser";
-import { DriveClient, DriveFiles, type OpenFile } from "@poweur/client/drive";
+import { DriveClient, DriveFiles, shareKeyOf, type OpenFile } from "@poweur/client/drive";
 import { clientFor, lookup, signerFor } from "./client.js";
 import { relayUrlFor } from "./storage.js";
 
@@ -23,6 +23,8 @@ export async function openBrowserDrive(home: string, target = home, advertisedRe
   const keys = signerFor(home);
   if (!client || !keys?.decryptor || !keys.signer.signBytes) throw new Error("unlock this identity to open files");
   const encryptionPrivateKey = await keys.decryptor.privateKeyBytes();
+  // With the X-Wing seed the root and shares to us are post-quantum (EPIC-032 T6).
+  const kemSeed = keys.decryptor.kemPublicKey ? await keys.decryptor.kemSeedBytes() : null;
   const relay = target === home && !advertisedRelay
     ? client.relay
     : new RelayClient(relayAddress(home, advertisedRelay));
@@ -30,15 +32,14 @@ export async function openBrowserDrive(home: string, target = home, advertisedRe
   const files = new DriveFiles(drive, {
     sign: keys.signer.signBytes.bind(keys.signer),
     encryptionPrivateKey,
+    kemSeed,
     async authorKey(author) {
       const resolved = await lookup(author, relayUrlFor(home));
       return fromBase64(resolved.document.public_key.replace(/^ed25519:/, ""));
     },
     async encryptionKey(member) {
       const resolved = await lookup(member, relayUrlFor(home));
-      const key = resolved.document.encryption_public_key;
-      if (!key) throw new Error(`${member} has no encryption key`);
-      return fromBase64(key.replace(/^x25519:/, ""));
+      return shareKeyOf(resolved.document);
     },
     // Admins write through group shares too, so they count as members.
     async groupMembers(group) {

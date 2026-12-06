@@ -13,10 +13,29 @@ import { expandEd25519PrivateKey } from "../crypto/index.js";
 import type { KeyStore, StoredIdentityKeys } from "../crypto/keys.js";
 import { fromBase64, toBase64Std } from "../encoding.js";
 import { PoweurError } from "../errors.js";
-import { defaultKeysDir, encryptionKeyPath, signingKeyPath } from "./paths.js";
+import { deriveKEMKey } from "../crypto/seed.js";
+import { derivePQSeed } from "../crypto/mldsa.js";
+import { defaultKeysDir, encryptionKeyPath, kemKeyPath, pqKeyPath, seedKeyPath, signingKeyPath } from "./paths.js";
 
 function encodeKey(bytes: Uint8Array): string {
   return toBase64Std(bytes).replace(/=+$/, "");
+}
+
+function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/**
+ * The master seed when it is a plain key file. A passphrase-protected seed
+ * (the Go CLI's `key protect`) is not readable here; the KEM key then comes
+ * from `.kem`, and its absence is not an error.
+ */
+function readSeedQuietly(path: string): Uint8Array | null {
+  try {
+    return readKeyFile(path, [32]);
+  } catch {
+    return null;
+  }
 }
 
 function readKeyFile(path: string, expectedLengths: number[]): Uint8Array | null {
@@ -51,10 +70,22 @@ export class FileKeyStore implements KeyStore {
     const signing = readKeyFile(signingKeyPath(this.keysDir, identity), [32, 64]);
     if (!signing) return null;
     const encryption = readKeyFile(encryptionKeyPath(this.keysDir, identity), [32]);
+    // PCP-0012: an explicit `.kem` wins; otherwise derive from the master
+    // seed the Go CLI keeps beside the keys. Same order as the CLI.
+    let kemSeed = readKeyFile(kemKeyPath(this.keysDir, identity), [32]);
+    let pqSeed = readKeyFile(pqKeyPath(this.keysDir, identity), [32]);
+    if (!kemSeed || !pqSeed) {
+      const seed = readSeedQuietly(seedKeyPath(this.keysDir, identity));
+      if (seed && !kemSeed) kemSeed = deriveKEMKey(seed).seed;
+      // PCP-0013: the ML-DSA key the same way, `.pq` first.
+      if (seed && !pqSeed) pqSeed = derivePQSeed(seed);
+    }
     return {
       identity,
       signingPrivateKey: signing,
       ...(encryption ? { encryptionPrivateKey: encryption } : {}),
+      ...(kemSeed ? { kemSeed } : {}),
+      ...(pqSeed ? { pqSeed } : {}),
     };
   }
 
@@ -73,11 +104,29 @@ export class FileKeyStore implements KeyStore {
         { mode: 0o600 },
       );
     }
+    // A seed-derived KEM key needs no file of its own: `load` derives it
+    // again from `.seed`. Anything else is written to `.kem`.
+    if (keys.kemSeed) {
+      const seed = readSeedQuietly(seedKeyPath(this.keysDir, keys.identity));
+      const derived = seed ? deriveKEMKey(seed).seed : null;
+      if (!derived || !equalBytes(derived, keys.kemSeed)) {
+        writeFileSync(kemKeyPath(this.keysDir, keys.identity), encodeKey(keys.kemSeed), { mode: 0o600 });
+      }
+    }
+    if (keys.pqSeed) {
+      const seed = readSeedQuietly(seedKeyPath(this.keysDir, keys.identity));
+      const derived = seed ? derivePQSeed(seed) : null;
+      if (!derived || !equalBytes(derived, keys.pqSeed)) {
+        writeFileSync(pqKeyPath(this.keysDir, keys.identity), encodeKey(keys.pqSeed), { mode: 0o600 });
+      }
+    }
   }
 
   async remove(identity: string): Promise<void> {
     rmSync(signingKeyPath(this.keysDir, identity), { force: true });
     rmSync(encryptionKeyPath(this.keysDir, identity), { force: true });
+    rmSync(kemKeyPath(this.keysDir, identity), { force: true });
+    rmSync(pqKeyPath(this.keysDir, identity), { force: true });
   }
 
   /** Paths for display (`identity show` prints them). */

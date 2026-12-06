@@ -88,6 +88,10 @@ type version struct {
 	Hash       string    `json:"hash"`
 	Pages      []string  `json:"pages"`
 	Superseded time.Time `json:"superseded,omitempty"`
+	// Seq is the journal segment holding the version's manifest, so a
+	// collection can redact it there (EPIC-032 T6). Zero in snapshots
+	// written before it was recorded: those segments are found by a scan.
+	Seq uint64 `json:"seq,omitempty"`
 }
 
 type chunk struct {
@@ -151,6 +155,14 @@ type state struct {
 	Forwards map[string]Forward       `json:"forwards"`
 	Moved    map[string]Forward       `json:"moved"`
 	Changes  []Change                 `json:"changes"`
+	// ShareSeqs is the segment of each share operation still standing in
+	// Shares or Revoked; Redact lists segments holding sealed keys nobody
+	// needs any more (collected versions, superseded shares). The next
+	// collection rewrites them without those keys. RedactScan asks for a
+	// full scan when such a segment is unknown (state from older snapshots).
+	ShareSeqs  map[string]uint64 `json:"share_seqs,omitempty"`
+	Redact     []uint64          `json:"redact,omitempty"`
+	RedactScan bool              `json:"redact_scan,omitempty"`
 }
 
 func newState(driveID string) *state {

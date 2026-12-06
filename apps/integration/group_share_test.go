@@ -1,10 +1,15 @@
 package integration_test
 
 import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	relaypkg "github.com/poweur/api/pkg/relay"
 )
 
 // TestINT_GROUP_SHARE_01 (EPIC-024 E24-T3): folders shared with a group.
@@ -108,6 +113,63 @@ func TestINT_GROUP_SHARE_01_FolderSharedWithAGroup(t *testing.T) {
 			t.Fatalf("group show:\n%s", out)
 		}
 
+		// EPIC-032 T7: an explicit rotation issues a new X-Wing epoch key with
+		// the same members; everything before it still opens, and the stored
+		// keyring reaches no epoch key through a seal v1.
+		alice.Run("group", "rotate", crew)
+		if got := read(bob, groupPath+"/plan.md", "--drive", crew, "--group", crew); got != "group plan draft c9e1\n" {
+			t.Fatalf("bob after group rotate read %q", got)
+		}
+		checkPostQuantumKeyring(t, alice.Relay.cfg, crew)
+
 		s.privacyScan()
 	})
+}
+
+// checkPostQuantumKeyring finds the group's stored keyring and requires
+// version 2 and seal v2 for every member and every earlier epoch.
+func checkPostQuantumKeyring(t *testing.T, cfg relaypkg.Config, group string) {
+	t.Helper()
+	found := false
+	err := relaypkg.WalkStore(context.Background(), cfg, func(key string, data []byte) error {
+		var ring struct {
+			Version int    `json:"version"`
+			Group   string `json:"group"`
+			Epoch   int    `json:"epoch"`
+			Sealed  map[string]struct {
+				Eph string `json:"ephemeral_public_key"`
+			} `json:"sealed"`
+			Previous []struct {
+				Epoch  int `json:"epoch"`
+				Sealed struct {
+					Eph string `json:"ephemeral_public_key"`
+				} `json:"sealed"`
+			} `json:"previous"`
+		}
+		if json.Unmarshal(data, &ring) != nil || ring.Group != group || len(ring.Sealed) == 0 {
+			return nil
+		}
+		v2 := func(eph string) bool {
+			raw, err := base64.RawURLEncoding.DecodeString(eph)
+			return err == nil && len(raw) == 1120
+		}
+		if ring.Version != 2 {
+			return nil // an older keyring kept as a superseded system document
+		}
+		found = true
+		for who, s := range ring.Sealed {
+			if !v2(s.Eph) {
+				t.Errorf("epoch %d is sealed v1 to %s", ring.Epoch, who)
+			}
+		}
+		for _, p := range ring.Previous {
+			if !v2(p.Sealed.Eph) {
+				t.Errorf("epoch %d is reachable through a v1 seal in epoch %d's keyring", p.Epoch, ring.Epoch)
+			}
+		}
+		return nil
+	})
+	if err != nil || !found {
+		t.Fatalf("no version 2 keyring for %s in the store (%v)", group, err)
+	}
 }

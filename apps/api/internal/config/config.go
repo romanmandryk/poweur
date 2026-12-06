@@ -52,6 +52,10 @@ const (
 	// never comes back (EPIC-009 E09-T1). Long enough for a holiday, short
 	// enough that a dead identity is not a permanent storage cost.
 	DefaultSpoolTTL = 30 * 24 * time.Hour
+	// DefaultDriveRetention keeps superseded drive versions (for restore)
+	// before collection deletes them and redacts their sealed keys from the
+	// journal (EPIC-032 T6).
+	DefaultDriveRetention = 30 * 24 * time.Hour
 	// DefaultStaleIdentityMax is how long a sender's last verified identity
 	// document stands in while their web and DNS are unreachable.
 	DefaultStaleIdentityMax = 7 * 24 * time.Hour
@@ -125,6 +129,15 @@ type Config struct {
 	MaxInboxBytesTotal            int64
 	// SpoolTTL retires undelivered messages and acks. 0 disables expiry.
 	SpoolTTL time.Duration
+	// DriveRetention (DRIVE_RETENTION) keeps superseded drive versions this
+	// long; a daily collection then deletes them and their chunks and
+	// redacts their sealed keys from the journal.
+	DriveRetention time.Duration
+	// SealV1Until (SEAL_V1_UNTIL, RFC3339 or YYYY-MM-DD) is the date after
+	// which the relay refuses seal v1 envelopes to recipients that publish a
+	// post-quantum key (EPIC-032 T9): their senders could have sealed v2.
+	// Recipients without one still get v1. Zero (unset) never refuses.
+	SealV1Until time.Time
 	// MaxStreamsPerIdentity caps concurrent push streams per identity
 	// (EPIC-009 E09-T2); 0 = unlimited.
 	MaxStreamsPerIdentity int
@@ -415,6 +428,8 @@ func FromEnv() Config {
 		MaxEmailInboxBytesPerIdentity: int64(getenvInt("MAX_EMAIL_INBOX_BYTES_PER_IDENTITY", DefaultMaxEmailInboxBytesPerIdentity)),
 		MaxInboxBytesTotal:            int64(getenvInt("MAX_INBOX_BYTES_TOTAL", DefaultMaxInboxBytesTotal)),
 		SpoolTTL:                      getenvDuration("SPOOL_TTL", DefaultSpoolTTL),
+		DriveRetention:                getenvDuration("DRIVE_RETENTION", DefaultDriveRetention),
+		SealV1Until:                   getenvDate("SEAL_V1_UNTIL"),
 		MaxStreamsPerIdentity:         getenvInt("MAX_STREAMS_PER_IDENTITY", DefaultMaxStreamsPerIdentity),
 		StreamIdleTimeout:             getenvDuration("STREAM_IDLE_TIMEOUT", DefaultStreamIdleTimeout),
 		MaxAcksPerIdentity:            getenvInt("MAX_ACKS_PER_IDENTITY", DefaultMaxAcksPerIdentity),
@@ -672,6 +687,19 @@ func getenvInt64(key string, fallback int64) int64 {
 		}
 	}
 	return fallback
+}
+
+// getenvDate reads an RFC3339 time or a YYYY-MM-DD date (midnight UTC);
+// unset or unparseable is the zero time.
+func getenvDate(key string) time.Time {
+	value := strings.TrimSpace(os.Getenv(key))
+	if t, err := time.Parse(time.RFC3339, value); err == nil {
+		return t
+	}
+	if t, err := time.Parse("2006-01-02", value); err == nil {
+		return t
+	}
+	return time.Time{}
 }
 
 func getenvDuration(key string, fallback time.Duration) time.Duration {

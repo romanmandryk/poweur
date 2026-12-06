@@ -2,6 +2,7 @@ package identity
 
 import (
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"os"
@@ -204,4 +205,115 @@ func SaveKeysFromSeed(identity string, seed []byte) (keyPath, encKeyPath string,
 		return "", "", err
 	}
 	return keyPath, encKeyPath, nil
+}
+
+// ── Post-quantum KEM key (PCP-0012, EPIC-032 E32-T3) ─────────────────────────
+
+// KEMKeyPath returns the path for an identity's X-Wing seed file. Seed-based
+// identities don't need one: their KEM key derives from `.seed`.
+func KEMKeyPath(keysDir, identity string) string {
+	return filepath.Join(keysDir, identity+".kem")
+}
+
+// KEMSeedFromSeed derives the identity's X-Wing key from its master seed.
+func KEMSeedFromSeed(seed []byte) (publicKey, kemSeed []byte, err error) {
+	return idpkg.DeriveKEMKey(seed)
+}
+
+// LoadKEMSeed returns the identity's X-Wing seed: an explicit `.kem` wins,
+// else it derives from `.seed` (the order the TS FileKeyStore uses too). A
+// missing key returns an error wrapping os.ErrNotExist.
+func LoadKEMSeed(keysDir, identity string) ([]byte, error) {
+	raw, _, err := readKeyFile(KEMKeyPath(keysDir, identity), "")
+	if err == nil {
+		decoded, err := decodeKeyBytes(raw)
+		if err != nil {
+			return nil, err
+		}
+		if len(decoded) != idpkg.XWingSeedSize {
+			return nil, errors.New("invalid kem seed size")
+		}
+		return decoded, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	seed, err := LoadSeed(SeedPath(keysDir, identity))
+	if err != nil {
+		return nil, err
+	}
+	_, kemSeed, err := idpkg.DeriveKEMKey(seed)
+	return kemSeed, err
+}
+
+// LoadOrCreateKEMSeed is LoadKEMSeed, generating and saving a random `.kem`
+// for identities that have neither file (created before seeds were stored).
+func LoadOrCreateKEMSeed(keysDir, identity string) (kemSeed []byte, created bool, err error) {
+	kemSeed, err = LoadKEMSeed(keysDir, identity)
+	if err == nil || !errors.Is(err, os.ErrNotExist) {
+		return kemSeed, false, err
+	}
+	_, kemSeed, err = idpkg.GenerateXWingKeypair()
+	if err != nil {
+		return nil, false, err
+	}
+	if err := os.MkdirAll(keysDir, 0o700); err != nil {
+		return nil, false, err
+	}
+	encoded := base64.RawStdEncoding.EncodeToString(kemSeed)
+	if err := os.WriteFile(KEMKeyPath(keysDir, identity), []byte(encoded), 0o600); err != nil {
+		return nil, false, err
+	}
+	return kemSeed, true, nil
+}
+
+// PQKeyPath is where an identity without a master seed keeps a random
+// ML-DSA-65 seed (PCP-0013).
+func PQKeyPath(keysDir, identity string) string {
+	return filepath.Join(keysDir, identity+".pq")
+}
+
+// LoadPQSeed returns the identity's ML-DSA-65 seed: an explicit `.pq` wins,
+// else it derives from `.seed`. A missing key wraps os.ErrNotExist.
+func LoadPQSeed(keysDir, identity string) ([]byte, error) {
+	raw, _, err := readKeyFile(PQKeyPath(keysDir, identity), "")
+	if err == nil {
+		decoded, err := decodeKeyBytes(raw)
+		if err != nil {
+			return nil, err
+		}
+		if len(decoded) != 32 {
+			return nil, errors.New("invalid pq seed size")
+		}
+		return decoded, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	seed, err := LoadSeed(SeedPath(keysDir, identity))
+	if err != nil {
+		return nil, err
+	}
+	_, pqSeed, err := idpkg.DerivePQSigningKey(seed)
+	return pqSeed, err
+}
+
+// LoadOrCreatePQSeed is LoadPQSeed, saving a random `.pq` for identities
+// that have neither file.
+func LoadOrCreatePQSeed(keysDir, identity string) ([]byte, error) {
+	pqSeed, err := LoadPQSeed(keysDir, identity)
+	if err == nil || !errors.Is(err, os.ErrNotExist) {
+		return pqSeed, err
+	}
+	pqSeed = make([]byte, 32)
+	if _, err := rand.Read(pqSeed); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(keysDir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(PQKeyPath(keysDir, identity), []byte(base64.RawStdEncoding.EncodeToString(pqSeed)), 0o600); err != nil {
+		return nil, err
+	}
+	return pqSeed, nil
 }

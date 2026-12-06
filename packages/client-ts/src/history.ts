@@ -24,7 +24,7 @@
  * path. There is no merge to get wrong.
  */
 
-import { open, seal, sha256Bytes } from "./crypto/index.js";
+import { openWithDecryptor, parseXWingPublicKey, sealFor, sha256Bytes } from "./crypto/index.js";
 import type { Decryptor } from "./crypto/keys.js";
 import { PADDING_BUCKET } from "./drive/crypto.js";
 import type { AuthorCursors, DriveFiles, OpenFile } from "./drive/files.js";
@@ -416,6 +416,25 @@ export function parseSealedDocument(raw: string): SealedDocument {
  * One identity's archive. Construct it through `PoweurClient.history()`,
  * which supplies the decryptor.
  */
+const REWRAP_SUFFIX = ".rewrap";
+
+/** What `MessageHistory.rewrap` changed. */
+export interface HistoryRewrapResult {
+  /** Conversation logs re-sealed. */
+  logs: number;
+  /** Records copied into them. */
+  records: number;
+  /** Logs already wholly post-quantum. */
+  unchanged: number;
+  /** Whether the read marks were re-sealed. */
+  readState: boolean;
+}
+
+function isSealV1(raw: string): boolean {
+  try { const alg = parseSealedDocument(raw).alg; return !alg || alg === ENCRYPTION_ALG; }
+  catch { return false; }
+}
+
 export class MessageHistory {
   readonly owner: string;
   readonly #decryptor: Decryptor;
@@ -437,12 +456,21 @@ export class MessageHistory {
     this.#files = files;
   }
 
-  /** Seal a document to the owner's own encryption key. */
+  /**
+   * Seal a document to the owner's own keys: seal v2 to the X-Wing key when
+   * this identity has one (PCP-0012, EPIC-032 E32-T19), else v1.
+   */
   async seal(doc: unknown): Promise<string> {
-    const sealed = seal(this.#decryptor.encryptionPublicKey, JSON.stringify(doc));
+    const kem = this.#decryptor.kemPublicKey ? parseXWingPublicKey(this.#decryptor.kemPublicKey) : null;
+    const { alg, payload: sealed } = sealFor(
+      { x25519: this.#decryptor.encryptionPublicKey.replace(/^x25519:/, ""), kem },
+      JSON.stringify(doc),
+      "poweur/msg/v1",
+      new Uint8Array(),
+    );
     const envelope: SealedDocument = {
       version: HISTORY_VERSION,
-      alg: ENCRYPTION_ALG,
+      alg,
       ephemeral_public_key: sealed.ephemeralPublicKey,
       nonce: sealed.nonce,
       ciphertext: sealed.ciphertext,
@@ -453,11 +481,11 @@ export class MessageHistory {
   /** Open a document sealed with `seal`. */
   async open<T>(raw: string): Promise<T> {
     const doc = parseSealedDocument(raw);
-    const plaintext = open(await this.#decryptor.privateKeyBytes(), {
+    const plaintext = await openWithDecryptor(this.#decryptor, doc.alg || ENCRYPTION_ALG, {
       ciphertext: doc.ciphertext,
       ephemeralPublicKey: doc.ephemeral_public_key,
       nonce: doc.nonce,
-    });
+    }, "poweur/msg/v1", new Uint8Array());
     return JSON.parse(fromUtf8(plaintext)) as T;
   }
 
@@ -611,6 +639,57 @@ export class MessageHistory {
     if (marks) { await this.#files.replace(marks, sealed); written = marks; }
     else written = await this.#files.create(this.#private, "read-state.json", "file", sealed);
     this.#readStateCache = { version: written.manifest.version, state: parseReadState(JSON.stringify({ ...state, version: HISTORY_VERSION })) };
+  }
+
+  /**
+   * Re-seal the archive post-quantum (EPIC-032 E32-T19). Append records
+   * cannot be rewritten, so a conversation log holding any seal v1 document
+   * is copied into `<log>.rewrap` with every record re-sealed, the old log is
+   * removed and the copy takes its name; the relay drops the removed log's
+   * records at its next collection. A run that stopped half-way resumes: a
+   * leftover copy is discarded and redone, or renamed if the old log is gone.
+   * Read marks are rewritten when still v1. Needs an X-Wing key.
+   */
+  async rewrap(): Promise<HistoryRewrapResult> {
+    const files = this.#requireFiles();
+    if (!this.#decryptor.kemPublicKey) throw new PoweurError("unsupported", "this identity has no post-quantum key yet");
+    const dir = await this.#messagesDir();
+    const children = await files.list(dir);
+    const names = new Set(children.map((child) => child.name));
+    const out: HistoryRewrapResult = { logs: 0, records: 0, unchanged: 0, readState: false };
+    for (const child of children) {
+      if (child.manifest.mode !== "append") continue;
+      if (child.name.endsWith(REWRAP_SUFFIX)) {
+        const base = child.name.slice(0, -REWRAP_SUFFIX.length);
+        if (names.has(base)) await files.remove(child);
+        else { await files.move(child, dir, base); out.logs += 1; }
+        continue;
+      }
+      const floor = Math.max(1, child.trimmedBefore ?? 1);
+      const rows = await files.tail(child, floor);
+      const raws = rows.map((row) => new TextDecoder().decode(row.plain));
+      if (!raws.some(isSealV1)) { out.unchanged += 1; continue; }
+      const copy = await files.create(dir, child.name + REWRAP_SUFFIX, "file", new Uint8Array(), "append");
+      for (const raw of raws) {
+        const record = await this.open<HistoryRecord>(raw);
+        await files.append(copy, padToBucket(utf8(await this.seal(record))), { inline: true });
+      }
+      await files.remove(child);
+      await files.move(copy, dir, child.name);
+      this.#logs.delete(child.manifest.node);
+      this.#logFiles.delete(child.name);
+      out.logs += 1;
+      out.records += raws.length;
+    }
+    const marks = (await files.list(this.#private!)).find((child) => child.name === "read-state.json");
+    if (marks) {
+      const bytes = await collect(files.read(marks));
+      if (bytes.length && isSealV1(new TextDecoder().decode(bytes))) {
+        await this.putReadState(await this.readState());
+        out.readState = true;
+      }
+    }
+    return out;
   }
 
   #requireFiles(): DriveFiles {

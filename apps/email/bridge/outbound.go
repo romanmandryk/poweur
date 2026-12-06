@@ -455,7 +455,7 @@ func (o *Outbound) resolveAttachments(ctx context.Context, sender string, list [
 				return nil, "attachment " + a.Name + " is not valid base64"
 			}
 		} else {
-			data, err = o.blobs.TakeUpload(ctx, sender, a.Upload, o.encPriv)
+			data, err = o.blobs.TakeUpload(ctx, sender, a.Upload, o.encPriv, o.relay.KEMSeed())
 			if err != nil {
 				return nil, "attachment " + a.Name + ": " + err.Error()
 			}

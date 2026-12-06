@@ -14,6 +14,10 @@ import {
   pairingSas,
   parsePairingLink,
   verifyPairingReveal,
+  ephemeralPublicKeyOf,
+  openPairingSeed,
+  pairingKeyIsPostQuantum,
+  sealPairingSeed,
 } from "../src/enroll.js";
 import { loadVectors } from "./vectors.js";
 
@@ -60,5 +64,44 @@ describe("pairing v2 ↔ Go vectors", () => {
     for (const input of ["https://alice.poweur.net/app/", "K7QM4XP2", "K7QM4XP2.short"]) {
       expect(parsePairingLink(input)).toBeNull();
     }
+  });
+});
+
+describe("pairing seed seal (PCP-0012 §6)", () => {
+  it("seals to an X-Wing key with v2 and opens only under the same commitment", async () => {
+    const { generateKEMKeypair } = await import("../src/crypto/xwing.js");
+    const { toBase64url } = await import("../src/encoding.js");
+    const kp = generateKEMKeypair();
+    const key = toBase64url(kp.publicKey);
+    expect(pairingKeyIsPostQuantum(key)).toBe(true);
+    const seed = new Uint8Array(32).fill(7);
+    const sealed = sealPairingSeed(key, "commit-a", seed);
+    expect(JSON.parse(sealed).alg).toBe("xwing-chacha20-poly1305");
+    expect(openPairingSeed(sealed, "commit-a", kp.seed, true)).toEqual(seed);
+    expect(() => openPairingSeed(sealed, "commit-b", kp.seed, true)).toThrow();
+  });
+
+  it("refuses a classical key without consent, and a PQ device refuses a classical seal", async () => {
+    const { generateEncryptionKeypair } = await import("../src/crypto/index.js");
+    const { generateKEMKeypair } = await import("../src/crypto/xwing.js");
+    const { toBase64url } = await import("../src/encoding.js");
+    const x = generateEncryptionKeypair();
+    const key = toBase64url(x.publicKey);
+    const seed = new Uint8Array(32).fill(7);
+    expect(pairingKeyIsPostQuantum(key)).toBe(false);
+    expect(() => sealPairingSeed(key, "c", seed)).toThrow(/older app/);
+    const classical = sealPairingSeed(key, "c", seed, true);
+    expect(JSON.parse(classical).alg).toBeUndefined();
+    expect(openPairingSeed(classical, "c", x.privateKey, false)).toEqual(seed);
+    expect(() => openPairingSeed(classical, "c", generateKEMKeypair().seed, true)).toThrow(/post-quantum/);
+  });
+
+  it("accepts an X-Wing reveal", async () => {
+    const { generateKEMKeypair } = await import("../src/crypto/xwing.js");
+    const { toBase64url, randomBytes } = await import("../src/encoding.js");
+    const key = toBase64url(generateKEMKeypair().publicKey);
+    const nonce = toBase64url(randomBytes(32));
+    expect(() => verifyPairingReveal(pairingCommitment(key, nonce), key, nonce)).not.toThrow();
+    expect(ephemeralPublicKeyOf(new Uint8Array(32).fill(1), true)).toHaveLength(1622);
   });
 });

@@ -305,6 +305,10 @@ func applyShare(st *state, seq uint64, op journalOp) error {
 	}
 	copied := *s
 	st.Shares[s.ID] = &copied
+	if st.ShareSeqs == nil {
+		st.ShareSeqs = map[string]uint64{}
+	}
+	st.ShareSeqs[s.ID] = seq
 	st.Changes = append(st.Changes, Change{Seq: seq, Node: s.Node, Operation: "share", Share: s.ID, Member: shareMember(s), At: op.At})
 	return nil
 }
@@ -317,6 +321,15 @@ func applyUnshare(st *state, seq uint64, op journalOp) error {
 	s := st.Shares[u.ID]
 	delete(st.Shares, u.ID)
 	delete(st.ShareUse, u.ID)
+	if supersededBy(st, s) {
+		// Re-issued (a re-wrap or a rotation): the live share proves the same
+		// authority, and keeping this copy would keep its sealed node key —
+		// a classical (pre-quantum) wrap of a live key, after a re-wrap.
+		st.markRedact(st.ShareSeqs[u.ID])
+		delete(st.ShareSeqs, u.ID)
+		st.Changes = append(st.Changes, Change{Seq: seq, Node: s.Node, Operation: "unshare", Share: s.ID, Member: shareMember(s), At: op.At})
+		return nil
+	}
 	// A revoked share still proves what its holder was allowed to write
 	// while it stood: readers verify old versions against it.
 	st.Revoked[u.ID] = &RevokedShare{Share: *s, RevokedAt: op.At, Seq: seq}
@@ -332,6 +345,33 @@ func applyUnshare(st *state, seq uint64, op journalOp) error {
 	}
 	st.Changes = append(st.Changes, Change{Seq: seq, Node: s.Node, Operation: "unshare", Share: s.ID, Member: shareMember(s), At: op.At})
 	return nil
+}
+
+// supersededBy reports whether a live share grants the same thing as s —
+// same node, member or link, and role, at s's generation or later.
+func supersededBy(st *state, s *drive.Share) bool {
+	for id, other := range st.Shares {
+		if id != s.ID && other.Node == s.Node && other.Member == s.Member && other.Link == s.Link &&
+			other.Role == s.Role && other.Generation >= s.Generation {
+			return true
+		}
+	}
+	return false
+}
+
+// markRedact queues a journal segment for redaction; zero (unknown) asks
+// for a scan.
+func (st *state) markRedact(seq uint64) {
+	if seq == 0 {
+		st.RedactScan = true
+		return
+	}
+	for _, queued := range st.Redact {
+		if queued == seq {
+			return
+		}
+	}
+	st.Redact = append(st.Redact, seq)
 }
 
 func shareMember(s *drive.Share) string {

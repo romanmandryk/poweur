@@ -26,6 +26,7 @@ import (
 	"github.com/poweur/cli/internal/journal"
 	"github.com/poweur/cli/internal/session"
 	idpkg "github.com/poweur/identity"
+	protocol "github.com/poweur/identity/drive"
 )
 
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -128,6 +129,8 @@ func runIdentity(args []string, stdout, stderr io.Writer) int {
 		return runIdentityLookup(args[1:], stdout, stderr)
 	case "export":
 		return runIdentityExport(args[1:], stdout, stderr)
+	case "kem":
+		return runIdentityKEM(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintln(stderr, "unknown identity subcommand")
 		return 1
@@ -190,6 +193,19 @@ func runIdentityCreate(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	encPub, encPriv, err := identity.EncryptionKeypairFromSeed(seed)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	// PCP-0012: the X-Wing key derives from the same seed, so it needs no
+	// file of its own.
+	kemPub, kemSeed, err := identity.KEMSeedFromSeed(seed)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	// PCP-0013: so does the ML-DSA-65 signing key.
+	_, pqSeed, err := idpkg.DerivePQSigningKey(seed)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -261,6 +277,12 @@ func runIdentityCreate(args []string, stdout, stderr io.Writer) int {
 		req.OperatorToken = strings.TrimSpace(*operatorToken)
 		if *hosted {
 			docRaw, err := buildSignedIdentityDocument(priv, identityValue, publicKey, encPublicKey, relayAddr, issuedAt)
+			if err == nil {
+				docRaw, err = attachKEMStatement(docRaw, identityValue, kemSeed, priv, time.Now())
+			}
+			if err == nil {
+				docRaw, err = attachPQStatement(docRaw, pqSeed, priv, time.Now(), nil)
+			}
 			if err != nil {
 				fmt.Fprintln(stderr, err)
 				return 1
@@ -277,6 +299,12 @@ func runIdentityCreate(args []string, stdout, stderr io.Writer) int {
 			req.DNSToken = token
 			// Optional document for DNS path when relay has POWEUR_DATA
 			if docRaw, err := buildSignedIdentityDocument(priv, identityValue, publicKey, encPublicKey, relayAddr, issuedAt); err == nil {
+				if withKEM, err := attachKEMStatement(docRaw, identityValue, kemSeed, priv, time.Now()); err == nil {
+					docRaw = withKEM
+					if withPQ, err := attachPQStatement(docRaw, pqSeed, priv, time.Now(), nil); err == nil {
+						docRaw = withPQ
+					}
+				}
 				req.IdentityDocument = docRaw
 			}
 		}
@@ -323,6 +351,8 @@ func runIdentityCreate(args []string, stdout, stderr io.Writer) int {
 		"relay":                 *relayURL,
 		"registered":            registered,
 		"hosted":                *hosted,
+		"kem_public_key":        idpkg.FormatXWingPublicKey(kemPub),
+		"kem_dns_record":        kemDNSRecord(identityValue, kemPub),
 	}
 	// Echo the seed only when we generated it: with --seed the caller already
 	// has it, and reprinting secrets into shell history buys nothing. This is
@@ -699,7 +729,9 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		body, extra, err := prepareAttachment(context.Background(), cfg.RelayURL, identityValue, identityPriv, encPriv, recipientEncPub, recipient, *attachPath, caption)
+		// The file is shared to the recipient's X-Wing key when they have one.
+		shareTo := protocol.RecipientPublic(cryptoe2e.RecipientKeysFor(recipientEncPub, recipientDocument(context.Background(), cfg, recipient, resolved)))
+		body, extra, err := prepareAttachment(context.Background(), cfg.RelayURL, identityValue, identityPriv, encPriv, shareTo, recipient, *attachPath, caption)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -720,14 +752,14 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	sealed, err := cryptoe2e.Encrypt(recipientEncPub, []byte(plaintext))
+	sealAlg, sealed, err := cryptoe2e.EncryptFor(cryptoe2e.RecipientKeysFor(recipientEncPub, recipientDocument(context.Background(), cfg, recipient, resolved)), []byte(plaintext))
 	if err != nil {
 		fmt.Fprintln(stderr, "encrypt:", err)
 		return 1
 	}
 	payloadString := sealed.Ciphertext
 	encMeta := &EncryptionMeta{
-		Alg:                cryptoe2e.AlgName,
+		Alg:                sealAlg,
 		EphemeralPublicKey: sealed.EphemeralPublicKey,
 		Nonce:              sealed.Nonce,
 	}
@@ -772,6 +804,7 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 			Encryption: encMeta,
 		}
 		msg.Signature = signMessage(identityPriv, msg)
+		msg.PQSignature = pqSignMessage(msg)
 
 		resp, err := SendMessage(context.Background(), targetURL, msg)
 		if err != nil {
@@ -860,6 +893,7 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 		Encryption:   encMeta,
 	}
 	msg.Signature = signMessage(sessionPriv, msg)
+	msg.PQSignature = pqSignMessage(msg)
 
 	resp, err := SendMessage(context.Background(), targetURL, msg)
 	if err != nil {
@@ -884,6 +918,7 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 		msg.SessionID = sess.SessionID
 		msg.SessionProof = sessionProofFrom(sess)
 		msg.Signature = signMessage(sessionPriv, msg)
+		msg.PQSignature = pqSignMessage(msg)
 		resp, err = SendMessage(context.Background(), targetURL, msg)
 		if err != nil {
 			return queueOfflineSend(identityValue, targetURL, msg, useViaHomeRelay, identityPriv,
@@ -1777,6 +1812,12 @@ func sessionProofFrom(sess session.Session) *SessionProof {
 // @poweur/client): id, session, enc, type, thread, expires, meta:<key> in
 // ascending key order.
 func signMessage(priv ed25519.PrivateKey, msg Message) string {
+	sig := ed25519.Sign(priv, []byte(canonicalMessageString(msg)))
+	return base64.StdEncoding.EncodeToString(sig)
+}
+
+// canonicalMessageString is the string signMessage signs.
+func canonicalMessageString(msg Message) string {
 	parts := []string{msg.Sender, msg.Recipient, msg.Timestamp, msg.Payload}
 	if msg.ID != "" {
 		parts = append(parts, "id:"+msg.ID)
@@ -1797,9 +1838,31 @@ func signMessage(priv ed25519.PrivateKey, msg Message) string {
 		parts = append(parts, "expires:"+msg.ExpiresAt)
 	}
 	parts = append(parts, idpkg.MetadataLines(msg.Metadata)...)
-	canonical := strings.Join(parts, "\n")
-	sig := ed25519.Sign(priv, []byte(canonical))
-	return base64.StdEncoding.EncodeToString(sig)
+	return strings.Join(parts, "\n")
+}
+
+// pqSignMessage returns the envelope's pq_signature (PCP-0013 §6): ML-DSA-65
+// by the sender identity's pq_sig key over the canonical string, or "" when
+// the identity has no ML-DSA seed. The relay drops it while the identity has
+// not published its statement, so signing early costs only bytes.
+func pqSignMessage(msg Message) string {
+	// Integration tests stand in for a forger who holds only the Ed25519 key.
+	if os.Getenv("POWEUR_TEST_CLASSICAL_ENVELOPES") != "" {
+		return ""
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return ""
+	}
+	pqSeed, err := identity.LoadPQSeed(cfg.KeysDir, msg.Sender)
+	if err != nil {
+		return ""
+	}
+	sig, err := idpkg.SignEnvelopePQ(pqSeed, canonicalMessageString(msg))
+	if err != nil {
+		return ""
+	}
+	return sig
 }
 
 // signIdentityRegistration builds the canonical signing string for a
@@ -1844,6 +1907,39 @@ func buildSignedIdentityDocument(priv ed25519.PrivateKey, identityValue, publicK
 		return nil, err
 	}
 	return json.RawMessage(raw), nil
+}
+
+// attachKEMStatement adds the identity's signed X-Wing statement (PCP-0012
+// §3) to a signed document. The statement sits outside the canonical bytes,
+// so the document's own signature is untouched.
+func attachKEMStatement(docRaw json.RawMessage, identityValue string, kemSeed []byte, priv ed25519.PrivateKey, at time.Time) (json.RawMessage, error) {
+	kemPub, err := idpkg.XWingPublicKey(kemSeed)
+	if err != nil {
+		return nil, err
+	}
+	st, err := idpkg.NewKEMStatement(identityValue, kemPub, at, priv)
+	if err != nil {
+		return nil, err
+	}
+	return idpkg.AttachKEMStatement(docRaw, st)
+}
+
+// attachPQStatement adds the identity's ML-DSA-65 statement (PCP-0013) to a
+// signed document that already carries its final kem statement. prevSeed is
+// the ML-DSA seed being replaced (a rotation), or nil.
+func attachPQStatement(docRaw json.RawMessage, pqSeed []byte, priv ed25519.PrivateKey, at time.Time, prevSeed []byte) (json.RawMessage, error) {
+	doc, err := idpkg.ParseDocument(docRaw, false)
+	if err != nil {
+		return nil, err
+	}
+	if prevSeed != nil && bytes.Equal(prevSeed, pqSeed) {
+		prevSeed = nil
+	}
+	st, err := idpkg.NewPQStatement(doc, pqSeed, at, priv, prevSeed)
+	if err != nil {
+		return nil, err
+	}
+	return idpkg.AttachPQStatement(docRaw, st)
 }
 
 func runIdentityLookup(args []string, stdout, stderr io.Writer) int {
@@ -2245,7 +2341,7 @@ func runKeyProtect(args []string, stdout, stderr io.Writer, protect bool) int {
 		}
 	}
 	changed := map[string]bool{}
-	for _, suffix := range []string{".key", ".enc", ".seed"} {
+	for _, suffix := range []string{".key", ".enc", ".seed", ".kem"} {
 		path := filepath.Join(keysDir, identityValue+suffix)
 		if _, statErr := os.Stat(path); statErr != nil {
 			continue
@@ -2566,6 +2662,16 @@ func runKeyRotate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	_, newKEMSeed, err := identity.KEMSeedFromSeed(newSeed)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	_, newPQSeed, err := idpkg.DerivePQSigningKey(newSeed)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
 	newPubStr := identity.PublicKeyString(newPub)
 	encPubStr := cryptoe2e.EncodePublicKey(newEncPub)
 
@@ -2585,6 +2691,17 @@ func runKeyRotate(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	docRaw, err := json.Marshal(doc)
+	if err == nil {
+		// The new seed's X-Wing key, signed by the new key: the relay refuses
+		// a rotation that would drop a published statement (PCP-0012 §3).
+		docRaw, err = attachKEMStatement(docRaw, identityValue, newKEMSeed, newPriv, time.Now())
+	}
+	if err == nil {
+		// The new seed's ML-DSA key, signed by the old one too, so the relay
+		// accepts the change of post-quantum key (PCP-0013).
+		oldPQ, _ := identity.LoadPQSeed(cfg.KeysDir, identityValue)
+		docRaw, err = attachPQStatement(docRaw, newPQSeed, newPriv, time.Now(), oldPQ)
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -2616,6 +2733,10 @@ func runKeyRotate(args []string, stdout, stderr io.Writer) int {
 	_ = os.Rename(oldEncPath, oldEncPath+".pre-rotate")
 	oldSeedPath := identity.SeedPath(cfg.KeysDir, identityValue)
 	_ = os.Rename(oldSeedPath, oldSeedPath+".pre-rotate")
+	oldKEMPath := identity.KEMKeyPath(cfg.KeysDir, identityValue)
+	_ = os.Rename(oldKEMPath, oldKEMPath+".pre-rotate")
+	oldPQPath := identity.PQKeyPath(cfg.KeysDir, identityValue)
+	_ = os.Rename(oldPQPath, oldPQPath+".pre-rotate")
 	if _, err := identity.SavePrivateKey(identityValue, newPriv); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

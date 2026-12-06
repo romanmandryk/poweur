@@ -23,23 +23,16 @@ import {
   utf8,
 } from "../encoding.js";
 import { PoweurError } from "../errors.js";
+import { type SealDomain, validateSealDomain } from "./domains.js";
+import { SEAL_ALG_V2 as SEAL_ALG_V2_NAME, openSealV2WithDomain, sealV2WithDomain } from "./xwing.js";
+import type { Decryptor } from "./keys.js";
 import { ENCRYPTION_ALG, type EncryptionMeta } from "../types.js";
 
 export { ENCRYPTION_ALG };
 
 /** HKDF info and AAD prefix — must match Go byte for byte. */
 const KDF_INFO = "poweur/msg/v1";
-export type SealDomain = "poweur/msg/v1" | "poweur/drive/seal/v1" | "poweur/drive/name/v1" | "poweur/drive/record/v1" | "poweur/group/key/v1" | "poweur/email/blob/v1" | "poweur/email/upload/v1";
-
-function validateSealDomain(domain: SealDomain, context: Uint8Array): void {
-  if (domain === "poweur/msg/v1") {
-    if (context.length !== 0) throw new PoweurError("invalid_argument", "message seals do not accept extra context");
-  } else if (["poweur/drive/seal/v1", "poweur/drive/name/v1", "poweur/drive/record/v1", "poweur/group/key/v1", "poweur/email/blob/v1", "poweur/email/upload/v1"].includes(domain)) {
-    if (context.length === 0) throw new PoweurError("invalid_argument", "this seal domain requires context");
-  } else {
-    throw new PoweurError("invalid_argument", "unsupported seal domain");
-  }
-}
+export type { SealDomain };
 
 // ── Ed25519 ──────────────────────────────────────────────────────────────────
 
@@ -242,32 +235,50 @@ export function openWithDomain(recipientPrivateKey: Uint8Array, payload: SealedP
 
 /** Convenience: seal a UTF-8 string and return the wire-shaped envelope. */
 export function encryptMessage(
-  recipientPublicKey: Uint8Array | string,
+  recipient: Uint8Array | string | RecipientKeys,
   plaintext: string,
 ): { payload: string; encryption: EncryptionMeta } {
-  const sealed = seal(recipientPublicKey, plaintext);
+  // A bare key is X25519 (v1). Keys with an X-Wing key seal v2 (PCP-0012).
+  const keys: RecipientKeys = typeof recipient === "string" || recipient instanceof Uint8Array ? { x25519: recipient } : recipient;
+  const { alg, payload: sealed } = sealFor(keys, plaintext, KDF_INFO, new Uint8Array());
   return {
     payload: sealed.ciphertext,
     encryption: {
-      alg: ENCRYPTION_ALG,
+      alg,
       ephemeral_public_key: sealed.ephemeralPublicKey,
       nonce: sealed.nonce,
     },
   };
 }
 
+/** The keys a Decryptor opens with: X25519, plus the X-Wing seed when it holds one. */
+export interface DecryptionKeys {
+  x25519: Uint8Array;
+  kem?: Uint8Array;
+}
+
+/** Read both keys out of a Decryptor once, for a batch of messages. */
+export async function decryptionKeysOf(decryptor: Decryptor): Promise<DecryptionKeys> {
+  const x25519 = await decryptor.privateKeyBytes();
+  if (!decryptor.kemSeedBytes || !decryptor.kemPublicKey) return { x25519 };
+  return { x25519, kem: await decryptor.kemSeedBytes() };
+}
+
 /** Convenience: open a wire envelope back into a UTF-8 string. */
 export function decryptMessage(
-  recipientPrivateKey: Uint8Array,
+  keys: Uint8Array | DecryptionKeys,
   payload: string,
   encryption: EncryptionMeta,
 ): string {
+  // By algorithm: v1 with the X25519 key, v2 with the X-Wing seed. A v2 seal
+  // is never retried as v1.
+  const k: DecryptionKeys = keys instanceof Uint8Array ? { x25519: keys } : keys;
   return fromUtf8(
-    open(recipientPrivateKey, {
+    openSealAny(encryption.alg || ENCRYPTION_ALG, k.x25519, k.kem, {
       ciphertext: payload,
       ephemeralPublicKey: encryption.ephemeral_public_key,
       nonce: encryption.nonce,
-    }),
+    }, KDF_INFO, new Uint8Array()),
   );
 }
 
@@ -285,11 +296,95 @@ export {
   SEED_INFO_SIGNING,
   SEED_INFO_ENCRYPTION,
   SEED_INFO_VAULT,
+  SEED_INFO_KEM,
   newSeed,
   deriveSeedKey,
   deriveSigningKey,
   deriveEncryptionKey,
   deriveVaultKey,
+  deriveKEMKey,
+  type DerivedKEMKey,
   type DerivedSigningKey,
   type DerivedEncryptionKey,
 } from "./seed.js";
+
+// ── Hybrid post-quantum seal (PCP-0012, EPIC-032) ────────────────────────────
+
+export {
+  SEAL_ALG_V2,
+  XWING_KEY_PREFIX,
+  XWING_SEED_SIZE,
+  XWING_PUBLIC_KEY_SIZE,
+  XWING_CIPHERTEXT_SIZE,
+  generateKEMKeypair,
+  xwingPublicKey,
+  formatXWingPublicKey,
+  parseXWingPublicKey,
+  sealV2WithDomain,
+  openSealV2WithDomain,
+  type KEMKeypair,
+} from "./xwing.js";
+
+/**
+ * Open a payload by its algorithm name: v1 with the X25519 private key, v2
+ * with the X-Wing seed. Any other name is refused, and a v2 seal is never
+ * retried as v1. Twin of Go `OpenSealAny`.
+ */
+export function openSealAny(
+  alg: string,
+  x25519PrivateKey: Uint8Array | undefined,
+  kemSeed: Uint8Array | undefined,
+  payload: SealedPayload,
+  domain: SealDomain,
+  context: Uint8Array,
+): Uint8Array {
+  if (alg === ENCRYPTION_ALG) {
+    if (!x25519PrivateKey) throw new PoweurError("decrypt_failed", "no x25519 key to open this seal");
+    return openWithDomain(x25519PrivateKey, payload, domain, context);
+  }
+  if (alg === SEAL_ALG_V2_NAME) {
+    if (!kemSeed) throw new PoweurError("decrypt_failed", "no x-wing key to open a post-quantum seal");
+    return openSealV2WithDomain(kemSeed, payload, domain, context);
+  }
+  throw new PoweurError("decrypt_failed", `unsupported seal algorithm "${alg}"`);
+}
+
+/** What a sender seals to: the X25519 key and, when advertised, the X-Wing key. */
+export interface RecipientKeys {
+  x25519?: Uint8Array | string | null;
+  kem?: Uint8Array | null;
+}
+
+/**
+ * Seal v2 when the recipient advertises an X-Wing key, v1 otherwise
+ * (PCP-0012 §4 rule 1). Twin of Go `SealFor`.
+ */
+export function sealFor(
+  keys: RecipientKeys,
+  plaintext: Uint8Array | string,
+  domain: SealDomain,
+  context: Uint8Array,
+): { alg: string; payload: SealedPayload } {
+  if (keys.kem && keys.kem.length === 1216) {
+    return { alg: SEAL_ALG_V2_NAME, payload: sealV2WithDomain(keys.kem, plaintext, domain, context) };
+  }
+  if (!keys.x25519) throw new PoweurError("invalid_argument", "recipient has no usable encryption key");
+  return { alg: ENCRYPTION_ALG, payload: sealWithDomain(keys.x25519, plaintext, domain, context) };
+}
+
+/** Open by algorithm with a Decryptor (X25519 key, and X-Wing seed when held). */
+export async function openWithDecryptor(
+  decryptor: Decryptor,
+  alg: string,
+  payload: SealedPayload,
+  domain: SealDomain,
+  context: Uint8Array,
+): Promise<Uint8Array> {
+  if (alg === SEAL_ALG_V2_NAME) {
+    if (!decryptor.kemSeedBytes) throw new PoweurError("decrypt_failed", "no x-wing key to open a post-quantum seal");
+    return openSealV2WithDomain(await decryptor.kemSeedBytes(), payload, domain, context);
+  }
+  return openSealAny(alg, await decryptor.privateKeyBytes(), undefined, payload, domain, context);
+}
+
+export { derivePQSeed, pqPublicKey, pqSign, pqVerify, PQ_KEY_PREFIX } from "./mldsa.js";

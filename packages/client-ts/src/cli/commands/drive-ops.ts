@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { DriveFiles, DriveLog } from "../../drive/index.js";
+import { DriveFiles, DriveLog, shareKeyOf } from "../../drive/index.js";
 import { normalizeName } from "../../drive/names.js";
 import { keyBearing, type Share, type ShareRole } from "../../drive/share.js";
 import { fromBase64 } from "../../encoding.js";
@@ -10,7 +10,7 @@ import { offerShare, sendShareMessage } from "./drive-offers.js";
 import { flagBool, flagNumber, flagString, parseArgs, UsageError } from "../args.js";
 import { write, type Streams } from "../output.js";
 
-const usage = "usage: poweur drive history|tail <path> [--from=1]; append <path> <file>; trim <log> <snapshot>; watch; share add <path> <member>|rm <id> [--no-rotate]|ls; rotate <path>; link create <path>|rm <id> [--no-rotate]; transfer <path> --to <drive> [--into </shared-node-id/path>|--to-node <id>]; any command takes --drive <identity> [--json]";
+const usage = "usage: poweur drive history|tail <path> [--from=1]; append <path> <file>; trim <log> <snapshot>; watch; share add <path> <member>|rm <id> [--no-rotate]|ls; rotate <path>; rewrap [<path>]; link create <path>|rm <id> [--no-rotate]; transfer <path> --to <drive> [--into </shared-node-id/path>|--to-node <id>]; any command takes --drive <identity> [--json]";
 
 export async function driveOpsCommand(argv: string[], streams: Streams): Promise<number> {
   const sub = argv[0]!;
@@ -46,10 +46,8 @@ export async function driveOpsCommand(argv: string[], streams: Streams): Promise
       const path = args.positional[1], member = args.positional[2];
       if (!path || !member) throw new UsageError(usage);
       const resolved = await resolveIdentity(member, nodeResolveOptions());
-      const published = resolved.document.encryption_public_key;
-      if (!published) throw new Error(`no encryption key for ${member}`);
-      const memberKey = fromBase64(published.replace(/^x25519:/, ""));
-      if (memberKey.length !== 32) throw new Error(`no encryption key for ${member}`);
+      // Their X-Wing key when they publish one (EPIC-032 T6).
+      const memberKey = shareKeyOf(resolved.document);
       const target = await files.resolve(path);
       const share = await files.shareWith(target, member, memberKey, role, expires);
       if (notify) await offerShare(client, drive.relay.relayUrl, target, share).catch(error => streams.stderr(`shared, but the offer was not sent: ${error}\n`));
@@ -66,6 +64,15 @@ export async function driveOpsCommand(argv: string[], streams: Streams): Promise
       return write(streams, json, { id: share.id, link: share.link, role: share.role, fragment: secret, url }, `${url}\n`);
     }
     throw new UsageError(usage);
+  }
+  if (sub === "rewrap") {
+    const res = await files.rewrap(await files.resolve(args.positional[0] ?? "/"), (done, node, changed) => {
+      if (changed && !json) streams.stderr(`re-sealed ${node} (${done} nodes walked)\n`);
+    }).catch((err: Error) => { throw new Error(`${err.message} (run it again to resume)`); });
+    reportStale(res.stale, streams);
+    for (const s of res.classical) streams.stderr(`share ${s.id} (${s.member}) stays classical: they have no post-quantum key yet\n`);
+    return write(streams, json, { resealed: res.resealed, rotated: res.rotated, unchanged: res.unchanged, reissued: res.reissued, stale: res.stale.map(s => s.id), classical: res.classical.map(s => s.id) },
+      `re-sealed ${res.resealed} nodes, rotated ${res.rotated}, ${res.unchanged} already post-quantum, re-issued ${res.reissued} shares\n`);
   }
   if (sub === "rotate") {
     const rotated = await files.rotate(await files.resolve(need(args.positional[0])));

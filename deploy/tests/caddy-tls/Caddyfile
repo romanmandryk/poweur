@@ -1,0 +1,12 @@
+# EPIC-032 T16: the pinned Caddy image, with its default TLS settings (as in
+# deploy/infra/caddy/Caddyfile, which sets no curves), must negotiate the
+# hybrid post-quantum X25519MLKEM768. CI serves this and runs tls-pq-check.
+{
+	local_certs
+	skip_install_trust
+	auto_https disable_redirects
+}
+
+localhost:8443 {
+	respond "ok"
+}

@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -60,7 +61,7 @@ func parseJWS(token string) (jwsHeader, []byte, string, []byte, error) {
 }
 
 // verifyJWS checks a compact JWS against a key set and returns its payload.
-// Accepted algorithms: RS256, ES256, EdDSA. "none" and HMAC are never
+// Accepted algorithms: RS256, ES256, ES384, EdDSA. "none" and HMAC are never
 // accepted — a client's JWKS is public, so an HMAC "key" from it is not one.
 func verifyJWS(token string, set JWKS) ([]byte, error) {
 	h, payload, input, sig, err := parseJWS(token)
@@ -100,18 +101,27 @@ func verifyWithJWK(alg string, k JWK, input string, sig []byte) error {
 		}
 		sum := sha256.Sum256([]byte(input))
 		return rsa.VerifyPKCS1v15(pub, crypto.SHA256, sum[:], sig)
-	case "ES256":
-		pub, err := ecPublicKey(k)
+	case "ES256", "ES384":
+		size, curve, crv := 32, elliptic.P256(), "P-256"
+		var sum []byte
+		if alg == "ES384" {
+			size, curve, crv = 48, elliptic.P384(), "P-384"
+			h := sha512.Sum384([]byte(input))
+			sum = h[:]
+		} else {
+			h := sha256.Sum256([]byte(input))
+			sum = h[:]
+		}
+		pub, err := ecPublicKeyOn(k, curve, crv, size)
 		if err != nil {
 			return err
 		}
-		if len(sig) != 64 {
-			return errors.New("ES256 signature must be 64 bytes")
+		if len(sig) != 2*size {
+			return fmt.Errorf("%s signature must be %d bytes", alg, 2*size)
 		}
-		sum := sha256.Sum256([]byte(input))
-		r := new(big.Int).SetBytes(sig[:32])
-		s := new(big.Int).SetBytes(sig[32:])
-		if !ecdsa.Verify(pub, sum[:], r, s) {
+		r := new(big.Int).SetBytes(sig[:size])
+		s := new(big.Int).SetBytes(sig[size:])
+		if !ecdsa.Verify(pub, sum, r, s) {
 			return errors.New("bad signature")
 		}
 		return nil
@@ -152,22 +162,26 @@ func rsaPublicKey(k JWK) (*rsa.PublicKey, error) {
 }
 
 func ecPublicKey(k JWK) (*ecdsa.PublicKey, error) {
-	if k.Kty != "EC" || k.Crv != "P-256" {
-		return nil, errors.New("ES256 needs a P-256 EC key")
+	return ecPublicKeyOn(k, elliptic.P256(), "P-256", 32)
+}
+
+func ecPublicKeyOn(k JWK, curve elliptic.Curve, crv string, size int) (*ecdsa.PublicKey, error) {
+	if k.Kty != "EC" || k.Crv != crv {
+		return nil, fmt.Errorf("needs a %s EC key", crv)
 	}
 	x, err := base64.RawURLEncoding.DecodeString(k.X)
-	if err != nil || len(x) != 32 {
+	if err != nil || len(x) != size {
 		return nil, errors.New("bad EC x")
 	}
 	y, err := base64.RawURLEncoding.DecodeString(k.Y)
-	if err != nil || len(y) != 32 {
+	if err != nil || len(y) != size {
 		return nil, errors.New("bad EC y")
 	}
-	// Uncompressed point; ecdh validates it is on the curve.
+	// Uncompressed point; the parser validates it is on the curve.
 	point := append([]byte{4}, append(x, y...)...)
-	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+	pub, err := ecdsa.ParseUncompressedPublicKey(curve, point)
 	if err != nil {
-		return nil, errors.New("EC point is not on P-256")
+		return nil, fmt.Errorf("EC point is not on %s", crv)
 	}
 	return pub, nil
 }

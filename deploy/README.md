@@ -58,6 +58,26 @@ Users who ask to send more get it with
 Back up the `poweur_email_data` volume's `email.db` (send states, suppression list, footer
 ledger, limit overrides); blobs in it expire on their own.
 
+## Retention of encrypted data (EPIC-032 T9)
+
+Anything sealed only with X25519 (seal v1) could be opened later by a quantum computer from a
+recorded copy. This is every place such ciphertext lives and how long it stays:
+
+| Place | What | Expiry |
+|---|---|---|
+| Relay inboxes and acks (`relay/` volume) | Undelivered messages | Deleted when the recipient picks them up; `SPOOL_TTL` (30 days) for those never picked up |
+| Relay outboxes | None: the relay forwards synchronously; pending sends wait in the sender's app | n/a |
+| Drives (`drives/`) | Node keys, names, content keys, shares, append records | Superseded versions and replaced shares go after `DRIVE_RETENTION` (30 days) at the daily collection, which also redacts them from the journal. Live data stays until the user re-wraps (`poweur drive rewrap`, `poweur history rewrap`, Settings → Identity keys) |
+| Email bridge store (`poweur_email_data`) | Sealed inbound mail blobs and uploads | `EMAIL_BLOB_TTL` (30 days); blobs for post-quantum users are sealed v2 |
+| Off-site backups (restic) | Copies of all of the above | `backup_keep_within` (30 days by default). A re-wrap is complete only once the oldest backup postdates it |
+| Loki and Prometheus | Logs and metrics; no payloads, ciphertext or message bodies are logged | 14 and 30 days |
+| OAuth bridge database | No message ciphertext | n/a |
+
+To stop accepting v1 for users who could receive v2, set `SEAL_V1_UNTIL` on the relay (see
+[relay configuration](../apps/docs/docs/relay/configuration.md)). Pick the date once most
+clients advertise a post-quantum key, which `kem` statements in stored identity documents
+show; recipients without one still get v1.
+
 ## Daily growth digest
 
 `digest/poweur-digest.sh` sends one [ntfy](https://ntfy.sh) push at 08:00 Lisbon time

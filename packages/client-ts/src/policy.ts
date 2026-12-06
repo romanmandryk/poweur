@@ -83,6 +83,9 @@ export function validateInboxPolicy(policy: InboxPolicy): void {
   if (policy.anonymous) validateAnonymousPolicy(policy.anonymous);
   validateTrustedAuthServices(policy.trusted_auth_services);
   validateEmailPolicy(policy.email);
+  if (policy.require_pq !== undefined && typeof policy.require_pq !== "boolean") {
+    throw new PoweurError("invalid_document", "require_pq must be a boolean");
+  }
   if (policy.read_receipts) {
     if (typeof policy.read_receipts.enabled !== "boolean") {
       throw new PoweurError("invalid_document", "read_receipts.enabled must be a boolean");
@@ -163,8 +166,10 @@ export async function writeInboxPolicy(
   readReceipts?: InboxPolicy["read_receipts"],
   trustedAuthServices?: string[],
   email?: InboxPolicy["email"],
+  options: { requirePQ?: boolean } = {},
 ): Promise<InboxPolicy> {
   const policy: InboxPolicy = { version: 1, mode };
+  if (options.requirePQ) policy.require_pq = true;
   if (anonymous) policy.anonymous = anonymous;
   if (readReceipts) policy.read_receipts = readReceipts;
   if (trustedAuthServices?.length) {

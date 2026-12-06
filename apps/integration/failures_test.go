@@ -147,11 +147,17 @@ func TestINT05_DecryptionFailureIsReportedGracefully(t *testing.T) {
 
 	runCLI(t, aliceHome, "send", "bob.poweur.net", "ciphertext only")
 
-	// Wipe Bob's encryption private key. Note: the DNS-published encryption
-	// public key stays in place so Alice's earlier send looked healthy.
-	bobEncKey := filepath.Join(bobHome, ".poweur", "keys", "bob.poweur.net.enc")
-	if err := os.Remove(bobEncKey); err != nil {
+	// Wipe Bob's decryption keys: the X25519 key, the X-Wing seed and the
+	// master seed both derive from (seal v2 opens with the X-Wing seed). The
+	// DNS-published public keys stay in place so Alice's send looked healthy.
+	bobKeys := filepath.Join(bobHome, ".poweur", "keys")
+	if err := os.Remove(filepath.Join(bobKeys, "bob.poweur.net.enc")); err != nil {
 		t.Fatalf("remove bob enc key: %v", err)
+	}
+	for _, name := range []string{"bob.poweur.net.kem", "bob.poweur.net.seed"} {
+		if err := os.Remove(filepath.Join(bobKeys, name)); err != nil && !os.IsNotExist(err) {
+			t.Fatalf("remove %s: %v", name, err)
+		}
 	}
 
 	inbox, _ := runCLI(t, bobHome, "inbox")

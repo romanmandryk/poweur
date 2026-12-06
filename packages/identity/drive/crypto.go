@@ -46,15 +46,24 @@ func Context(owner, node, purpose string, generation uint64) ([]byte, error) {
 
 // SealKey wraps a private node key or content key. Callers use different
 // purposes in Context (node-key or content-key), including the target node ID.
+// publicKey is an X-Wing key (seal v2: NodeKEMPublic, or an identity's KEM
+// key) or, for older recipients, an X25519 key (seal v1).
 func SealKey(publicKey, key, context []byte) (identity.SealedPayload, error) {
 	if len(key) != 32 {
 		return identity.SealedPayload{}, errors.New("key must be 32 bytes")
 	}
-	return identity.Seal(publicKey, key, identity.DriveSealDomain, context)
+	return seal(publicKey, key, identity.DriveSealDomain, context, nil)
 }
 
+// OpenKey opens a key sealed to a node (v1 or v2).
 func OpenKey(privateKey []byte, payload identity.SealedPayload, context []byte) ([]byte, error) {
-	key, err := identity.OpenSeal(privateKey, payload, identity.DriveSealDomain, context)
+	return OpenKeyWith(NodeOpener(privateKey), payload, context)
+}
+
+// OpenKeyWith opens a key with explicit keys: an identity's X25519 key and
+// X-Wing seed for the root and shares, NodeOpener for everything else.
+func OpenKeyWith(o Opener, payload identity.SealedPayload, context []byte) ([]byte, error) {
+	key, err := open(o, payload, identity.DriveSealDomain, context)
 	if err != nil {
 		return nil, err
 	}

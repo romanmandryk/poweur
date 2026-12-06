@@ -146,6 +146,32 @@ describe("sendSigned", () => {
     await expect(outcome!).resolves.toEqual({ status: "sent" });
     expect(holder.client.contactsApi.repin).toHaveBeenCalledWith(BOB, "ed25519:BBBB");
   });
+
+  it("asks before sending without post-quantum protection to a contact who had it (EPIC-032)", async () => {
+    const pq = holder.client.contactsApi.checkPQPin;
+    pq.mockImplementation(async (_to: string, options?: { acceptDowngrade?: boolean }) =>
+      options?.acceptDowngrade ? { status: "cleared", postQuantum: false } : { status: "downgrade", postQuantum: false },
+    );
+    render(<PanelHost />);
+
+    let outcome: Promise<unknown>;
+    act(() => {
+      outcome = sendSigned(holder.client, { to: BOB, body: "careful", setStatus });
+    });
+    await waitFor(() => expect(document.querySelector("#pq-downgrade-confirm")).toBeTruthy());
+    fireEvent.click(document.querySelector("#dialog-cancel")!);
+    await expect(outcome!).resolves.toEqual({ status: "blocked" });
+    expect(holder.client.sendAndArchive).not.toHaveBeenCalled();
+    expect(pq).not.toHaveBeenCalledWith(BOB, { acceptDowngrade: true });
+
+    act(() => {
+      outcome = sendSigned(holder.client, { to: BOB, body: "ok then", setStatus });
+    });
+    await waitFor(() => expect(document.querySelector("#pq-downgrade-confirm")).toBeTruthy());
+    fireEvent.click(document.querySelector("#pq-downgrade-confirm")!);
+    await expect(outcome!).resolves.toEqual({ status: "sent" });
+    expect(pq).toHaveBeenCalledWith(BOB, { acceptDowngrade: true });
+  });
 });
 
 describe("requests", () => {
