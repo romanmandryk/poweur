@@ -19,7 +19,7 @@ import { describeThisDevice, deviceHeadersFor } from "./devices.js";
 import {
   BrowserSessionStore, getUnlockedKeys, isShellRuntime, loadIdentityRecord, relayUrlFor, resolveOptionsFor,
 } from "./storage.js";
-import { JwkDecryptor, WebCryptoSigner } from "./vault.js";
+import { JwkDecryptor, kemSeedFromVault, WebCryptoSigner } from "./vault.js";
 
 /** Shared across every client so one lookup serves the whole session. */
 const resolveCache = new ResolveCache();
@@ -45,7 +45,7 @@ export function signerFor(identity) {
   if (!keys || keys.identity !== identity) return null;
   return {
     signer: new WebCryptoSigner(identity, keys.signingJWK),
-    decryptor: keys.encJWK ? new JwkDecryptor(keys.encJWK) : null,
+    decryptor: keys.encJWK ? new JwkDecryptor(keys.encJWK, kemSeedFromVault(keys)) : null,
   };
 }
 

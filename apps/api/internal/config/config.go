@@ -52,6 +52,10 @@ const (
 	// never comes back (EPIC-009 E09-T1). Long enough for a holiday, short
 	// enough that a dead identity is not a permanent storage cost.
 	DefaultSpoolTTL = 30 * 24 * time.Hour
+	// DefaultDriveRetention keeps superseded drive versions (for restore)
+	// before collection deletes them and redacts their sealed keys from the
+	// journal (EPIC-032 T6).
+	DefaultDriveRetention = 30 * 24 * time.Hour
 	// DefaultStaleIdentityMax is how long a sender's last verified identity
 	// document stands in while their web and DNS are unreachable.
 	DefaultStaleIdentityMax = 7 * 24 * time.Hour
@@ -125,6 +129,10 @@ type Config struct {
 	MaxInboxBytesTotal            int64
 	// SpoolTTL retires undelivered messages and acks. 0 disables expiry.
 	SpoolTTL time.Duration
+	// DriveRetention (DRIVE_RETENTION) keeps superseded drive versions this
+	// long; a daily collection then deletes them and their chunks and
+	// redacts their sealed keys from the journal.
+	DriveRetention time.Duration
 	// MaxStreamsPerIdentity caps concurrent push streams per identity
 	// (EPIC-009 E09-T2); 0 = unlimited.
 	MaxStreamsPerIdentity int
@@ -415,6 +423,7 @@ func FromEnv() Config {
 		MaxEmailInboxBytesPerIdentity: int64(getenvInt("MAX_EMAIL_INBOX_BYTES_PER_IDENTITY", DefaultMaxEmailInboxBytesPerIdentity)),
 		MaxInboxBytesTotal:            int64(getenvInt("MAX_INBOX_BYTES_TOTAL", DefaultMaxInboxBytesTotal)),
 		SpoolTTL:                      getenvDuration("SPOOL_TTL", DefaultSpoolTTL),
+		DriveRetention:                getenvDuration("DRIVE_RETENTION", DefaultDriveRetention),
 		MaxStreamsPerIdentity:         getenvInt("MAX_STREAMS_PER_IDENTITY", DefaultMaxStreamsPerIdentity),
 		StreamIdleTimeout:             getenvDuration("STREAM_IDLE_TIMEOUT", DefaultStreamIdleTimeout),
 		MaxAcksPerIdentity:            getenvInt("MAX_ACKS_PER_IDENTITY", DefaultMaxAcksPerIdentity),

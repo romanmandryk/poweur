@@ -1,6 +1,7 @@
 package drive
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdh"
 	"crypto/ed25519"
@@ -8,8 +9,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	idpkg "github.com/poweur/identity"
 	"io"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -25,7 +28,11 @@ type Files struct {
 	// for a link holder the link secret. The owner opens the root with it; a
 	// member opens the nodes shared with them.
 	EncryptionKey []byte
-	Authors       func(author string) (ed25519.PublicKey, error)
+	// KEMSeed is the identity's X-Wing seed (PCP-0012). With it the root and
+	// shares to this identity are sealed and opened post-quantum. Nil for
+	// link holders, whose link secret opens like a node key.
+	KEMSeed []byte
+	Authors func(author string) (ed25519.PublicKey, error)
 	// GroupMembers resolves a group identity's roster, so versions written
 	// by a group's members can be verified. Nil fails such versions closed.
 	GroupMembers func(ctx context.Context, group string) ([]string, error)
@@ -50,7 +57,14 @@ type File struct {
 	// Public: published with a plaintext name and content key (E20-T5); a
 	// public node has no node key.
 	Public bool
+	// Classical: an envelope this node opened through (its node key, name
+	// or content key) is a seal v1 (X25519 only) wrap; Rewrap upgrades it.
+	Classical bool
 }
+
+// classical reports whether a sealed envelope is seal v1 (X25519 only).
+func classical(p *idpkg.SealedPayload) bool { return p != nil && !protocol.IsPostQuantum(*p) }
+
 type Node struct {
 	ID            string `json:"id"`
 	Head          string `json:"head"`
@@ -79,6 +93,59 @@ func public(key []byte) ([]byte, error) {
 	}
 	return k.PublicKey().Bytes(), nil
 }
+
+// sealTarget is the key a child of parentKey is sealed to (EPIC-032 T6):
+// the identity's X-Wing key for the root (its X25519 key while it has none),
+// else the node's X-Wing key. A node's X25519 public key is never used for
+// new seals: published, it would hand a quantum attacker the node key.
+func (f *Files) sealTarget(parentKey []byte) ([]byte, error) {
+	if f.isIdentityKey(parentKey) {
+		if len(f.KEMSeed) == idpkg.XWingSeedSize && !classicalSealsForTests() {
+			return idpkg.XWingPublicKey(f.KEMSeed)
+		}
+		return public(parentKey)
+	}
+	return nodeTarget(parentKey)
+}
+
+// nodeTarget is the key what a node holds (children, names, content keys)
+// is sealed to: its X-Wing key.
+func nodeTarget(nodeKey []byte) ([]byte, error) {
+	if classicalSealsForTests() {
+		return public(nodeKey)
+	}
+	return protocol.NodeKEMPublic(nodeKey)
+}
+
+// classicalSealsForTests makes this client seal v1 as clients before
+// EPIC-032 did, so tests can build a drive for Rewrap to upgrade. Never set
+// it outside tests.
+func classicalSealsForTests() bool { return os.Getenv("POWEUR_TEST_DRIVE_CLASSICAL_SEALS") == "1" }
+
+// opener opens what is sealed to parentKey.
+func (f *Files) opener(parentKey []byte) protocol.Opener {
+	if f.isIdentityKey(parentKey) {
+		return protocol.Opener{X25519: f.EncryptionKey, KEM: f.KEMSeed}
+	}
+	return protocol.NodeOpener(parentKey)
+}
+
+// isIdentityKey: parentKey is the caller identity's own key (not a link
+// secret, which opens like a node key).
+func (f *Files) isIdentityKey(key []byte) bool {
+	return f.Client.LinkID == "" && bytes.Equal(key, f.EncryptionKey)
+}
+
+// nodePublicMatches checks a share's node_public against its node key: the
+// X-Wing key of current shares or the X25519 key of older ones.
+func nodePublicMatches(nodeKey []byte, nodePublic string) bool {
+	if pq, err := protocol.NodeKEMPublic(nodeKey); err == nil && base64.RawURLEncoding.EncodeToString(pq) == nodePublic {
+		return true
+	}
+	pub, err := public(nodeKey)
+	return err == nil && base64.RawURLEncoding.EncodeToString(pub) == nodePublic
+}
+
 func contextFor(m protocol.Manifest, purpose string) []byte {
 	b, _ := m.EnvelopeContext(purpose)
 	return b
@@ -256,13 +323,15 @@ func (f *Files) isMine(s protocol.Share) bool {
 func (f *Files) openShareKey(s protocol.Share, context []byte) ([]byte, error) {
 	if keys := f.GroupKeys[strings.ToLower(s.Member)]; s.Member != f.Client.Identity && len(keys) > 0 {
 		for _, k := range keys {
-			if key, err := protocol.OpenKey(k, *s.NodeKey, context); err == nil {
+			// An epoch key is an X25519 key (version 1 keyrings) or an X-Wing
+			// seed (version 2, EPIC-032 T7): the seal says which applies.
+			if key, err := protocol.OpenKeyWith(protocol.Opener{X25519: k, KEM: k}, *s.NodeKey, context); err == nil {
 				return key, nil
 			}
 		}
 		return nil, errors.New("none of the group's keys opens this share; ask for it to be re-issued")
 	}
-	return protocol.OpenKey(f.EncryptionKey, *s.NodeKey, context)
+	return protocol.OpenKeyWith(f.opener(f.EncryptionKey), *s.NodeKey, context)
 }
 
 // myShare finds the caller's own key-bearing share on node.
@@ -494,7 +563,7 @@ func (f *Files) decrypt(ctx context.Context, info Node, head protocol.Manifest, 
 			if key, err = f.openShareKey(*share, ctxBytes); err != nil {
 				return nil, err
 			}
-			if pub, err := public(key); err != nil || base64.RawURLEncoding.EncodeToString(pub) != share.NodePublic {
+			if !nodePublicMatches(key, share.NodePublic) {
 				return nil, errors.New("share key does not match its node")
 			}
 		}
@@ -513,11 +582,14 @@ func (f *Files) decrypt(ctx context.Context, info Node, head protocol.Manifest, 
 		} else if !f.owner() {
 			return nil, errors.New("no share opens this node")
 		}
-		if key, err = protocol.OpenKey(parentKey, *keyVersion.NodeKey, contextFor(*keyVersion, protocol.PurposeNodeKey)); err != nil {
+		if key, err = protocol.OpenKeyWith(f.opener(parentKey), *keyVersion.NodeKey, contextFor(*keyVersion, protocol.PurposeNodeKey)); err != nil {
 			return nil, err
 		}
 	}
 	result := &File{Manifest: head, NodeKey: key, Folder: info.Folder}
+	result.Classical = classical(keyVersion.NodeKey) ||
+		(nameVersion != nil && classical(nameVersion.Name)) ||
+		(contentVersion != nil && classical(contentVersion.ContentKey))
 	// The name is sealed to the parent: a shared node's own name is known
 	// only to those who can open its parent.
 	if nameVersion != nil && parentKey != nil {
@@ -746,7 +818,7 @@ func (f *Files) create(ctx context.Context, parent *File, name, kind, mode strin
 		m.Folder = parent.Manifest.Node
 		result.Folder = parent.Manifest.Node
 	}
-	pub, err := public(parentKey)
+	pub, err := f.sealTarget(parentKey)
 	if err != nil {
 		return nil, err
 	}
@@ -776,7 +848,7 @@ func (f *Files) create(ctx context.Context, parent *File, name, kind, mode strin
 		if _, err = rand.Read(result.ContentKey); err != nil {
 			return nil, err
 		}
-		nodePub, _ := public(key)
+		nodePub, _ := nodeTarget(key)
 		sealed, err := protocol.SealKey(nodePub, result.ContentKey, contextFor(*m, protocol.PurposeContentKey))
 		if err != nil {
 			return nil, err
@@ -1000,6 +1072,12 @@ func (f *Files) plainChunk(ctx context.Context, file *File, ref protocol.ChunkRe
 	return protocol.DecryptChunk(file.ContentKey, encrypted, contextFor(file.Manifest, protocol.PurposeContent))
 }
 func (f *Files) Move(ctx context.Context, file, parent *File, name string) error {
+	return f.move(ctx, file, parent, name, false)
+}
+
+// move is Move; with resealContent a file's content key is re-sealed in the
+// same version (the post-quantum re-wrap, which must keep the generation).
+func (f *Files) move(ctx context.Context, file, parent *File, name string, resealContent bool) error {
 	if parent.Manifest.Kind != protocol.KindFolder {
 		return errors.New("not a folder")
 	}
@@ -1029,7 +1107,7 @@ func (f *Files) Move(ctx context.Context, file, parent *File, name string) error
 		file.Manifest, file.Name, file.Folder = m, name, parent.Manifest.Node
 		return nil
 	}
-	pub, err := public(parent.NodeKey)
+	pub, err := nodeTarget(parent.NodeKey)
 	if err != nil {
 		return err
 	}
@@ -1047,6 +1125,17 @@ func (f *Files) Move(ctx context.Context, file, parent *File, name string) error
 		return err
 	}
 	m.NodeKey = &wrapped
+	if resealContent && m.Kind == protocol.KindFile && len(file.ContentKey) == 32 {
+		nodePub, err := nodeTarget(file.NodeKey)
+		if err != nil {
+			return err
+		}
+		sealed, err := protocol.SealKey(nodePub, file.ContentKey, contextFor(m, protocol.PurposeContentKey))
+		if err != nil {
+			return err
+		}
+		m.ContentKey = &sealed
+	}
 	if err = m.Sign(f.Client.Key); err != nil {
 		return err
 	}

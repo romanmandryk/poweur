@@ -14,8 +14,11 @@ import (
 	"golang.org/x/crypto/curve25519"
 )
 
-// Group keys (EPIC-024 E24-T3). A group identity gets one X25519 key per
-// membership epoch. The keyring seals that epoch's private key to every
+// Group keys (EPIC-024 E24-T3). A group identity gets one key per
+// membership epoch: an X-Wing keypair in version 2 keyrings (EPIC-032 T7),
+// an X25519 keypair in version 1 keyrings issued before. An epoch's private
+// half is 32 bytes either way (the X-Wing seed, or the X25519 key); its
+// public key's length says which. The keyring seals that epoch's private key to every
 // member and admin (and to the group itself, so whoever holds the group's
 // keys can always open it), and seals every earlier epoch's private key to
 // the current public key, so a current member can open shares issued at any
@@ -111,6 +114,51 @@ func (k GroupPublicKey) Canonical() string {
 	return strings.Join([]string{"poweur-group-key", strconv.Itoa(k.Version), strings.ToLower(k.Group), strconv.Itoa(k.Epoch), k.Public, k.UpdatedAt}, "\n")
 }
 
+// decodeEpochPublic decodes an epoch public key: X25519 (32 bytes) or
+// X-Wing (1216 bytes).
+func decodeEpochPublic(value, what string) ([]byte, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil || (len(raw) != 32 && len(raw) != XWingPublicKeySize) {
+		return nil, fmt.Errorf("%s must be a base64url X25519 or X-Wing public key", what)
+	}
+	return raw, nil
+}
+
+// epochPublicOf derives the public key matching an epoch private half of
+// the given kind.
+func epochPublicOf(private []byte, publicSize int) ([]byte, error) {
+	if publicSize == XWingPublicKeySize {
+		return XWingPublicKey(private)
+	}
+	return X25519PublicFromPrivate(private)
+}
+
+// sealToKey seals to an X25519 key (seal v1) or an X-Wing key (seal v2).
+func sealToKey(public, plaintext []byte, context []byte) (SealedPayload, error) {
+	if len(public) == XWingPublicKeySize {
+		return SealV2(public, plaintext, GroupKeyDomain, context)
+	}
+	return Seal(public, plaintext, GroupKeyDomain, context)
+}
+
+// isSealV2 reports whether a payload carries an X-Wing encapsulation.
+func isSealV2(p SealedPayload) bool {
+	raw, err := base64.RawURLEncoding.DecodeString(p.EphemeralPublicKey)
+	return err == nil && len(raw) == XWingCiphertextSize
+}
+
+// openWith opens a seal v1 payload with the X25519 key, a seal v2 one with
+// the X-Wing seed.
+func openWith(x25519Private, kemSeed []byte, p SealedPayload, context []byte) ([]byte, error) {
+	if isSealV2(p) {
+		if len(kemSeed) != XWingSeedSize {
+			return nil, errors.New("no X-Wing key to open a post-quantum group seal")
+		}
+		return OpenSealV2(kemSeed, p, GroupKeyDomain, context)
+	}
+	return OpenSeal(x25519Private, p, GroupKeyDomain, context)
+}
+
 func decodeKey32(value, what string) ([]byte, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(value)
 	if err != nil || len(raw) != 32 {
@@ -121,8 +169,8 @@ func decodeKey32(value, what string) ([]byte, error) {
 
 // Validate checks structure (not the signature).
 func (k GroupKeyring) Validate() error {
-	if k.Version != 1 {
-		return errors.New("group keyring version must be 1")
+	if k.Version != 1 && k.Version != 2 {
+		return errors.New("group keyring version must be 1 or 2")
 	}
 	if !IsGroupIdentityName(k.Group) || k.Group != strings.ToLower(k.Group) {
 		return errors.New("group keyring must name a lowercase group identity")
@@ -130,7 +178,7 @@ func (k GroupKeyring) Validate() error {
 	if k.Epoch < 1 {
 		return errors.New("group keyring epoch must be at least 1")
 	}
-	if _, err := decodeKey32(k.Public, "public"); err != nil {
+	if err := validEpochPublic(k.Version, k.Public); err != nil {
 		return err
 	}
 	if len(k.Sealed) == 0 || len(k.Sealed) > 2*MaxGroupMembers+1 {
@@ -149,7 +197,7 @@ func (k GroupKeyring) Validate() error {
 		if p.Epoch < 1 || p.Epoch >= last {
 			return errors.New("earlier epochs must be listed newest first, below the current epoch")
 		}
-		if _, err := decodeKey32(p.Public, "previous public"); err != nil {
+		if _, err := decodeEpochPublic(p.Public, "previous public"); err != nil {
 			return err
 		}
 		last = p.Epoch
@@ -159,11 +207,23 @@ func (k GroupKeyring) Validate() error {
 
 // Validate checks structure (not the signature).
 func (k GroupPublicKey) Validate() error {
-	if k.Version != 1 || !IsGroupIdentityName(k.Group) || k.Group != strings.ToLower(k.Group) || k.Epoch < 1 {
+	if (k.Version != 1 && k.Version != 2) || !IsGroupIdentityName(k.Group) || k.Group != strings.ToLower(k.Group) || k.Epoch < 1 {
 		return errors.New("invalid group public key document")
 	}
-	_, err := decodeKey32(k.Public, "public")
-	return err
+	return validEpochPublic(k.Version, k.Public)
+}
+
+// validEpochPublic: version 1 carries an X25519 key, version 2 an X-Wing key.
+func validEpochPublic(version int, public string) error {
+	if version == 1 {
+		_, err := decodeKey32(public, "public")
+		return err
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(public)
+	if err != nil || len(raw) != XWingPublicKeySize {
+		return errors.New("a version 2 group key must be an X-Wing public key")
+	}
+	return nil
 }
 
 // Sign fills Signature with the group identity's key.
@@ -234,7 +294,7 @@ func ParseGroupPublicKey(raw []byte) (GroupPublicKey, error) {
 
 // PublicDocument is the public key document matching this keyring.
 func (k GroupKeyring) PublicDocument() GroupPublicKey {
-	return GroupPublicKey{Version: 1, Group: k.Group, Epoch: k.Epoch, Public: k.Public, UpdatedAt: k.UpdatedAt}
+	return GroupPublicKey{Version: k.Version, Group: k.Group, Epoch: k.Epoch, Public: k.Public, UpdatedAt: k.UpdatedAt}
 }
 
 // Recipients lists who the current epoch key is sealed to.
@@ -247,20 +307,24 @@ func (k GroupKeyring) Recipients() []string {
 	return out
 }
 
-// NewGroupKeyring issues the key for epoch, sealed to every recipient
-// (identity → X25519 encryption public key). earlier are the keys of all
-// previous epochs (any order); they are re-sealed to the new public key.
-// Call Sign on the result.
+// NewGroupKeyring issues the X-Wing key for epoch (a version 2 keyring,
+// EPIC-032 T7), sealed to every recipient: identity → their X-Wing public
+// key (seal v2) or, for one who has none yet, their X25519 key (seal v1).
+// earlier are the keys of all previous epochs (any order); they are
+// re-sealed to the new public key, so with v2 seals. Call Sign on the result.
 func NewGroupKeyring(group string, epoch int, recipients map[string][]byte, earlier []GroupEpochKey, updatedAt string) (GroupKeyring, GroupEpochKey, error) {
 	group = strings.ToLower(strings.TrimSpace(group))
-	public, private, err := GenerateX25519Keypair()
+	public, private, err := GenerateXWingKeypair()
 	if err != nil {
 		return GroupKeyring{}, GroupEpochKey{}, err
 	}
-	k := GroupKeyring{Version: 1, Group: group, Epoch: epoch, Public: base64.RawURLEncoding.EncodeToString(public), Sealed: map[string]SealedPayload{}, UpdatedAt: updatedAt}
+	k := GroupKeyring{Version: 2, Group: group, Epoch: epoch, Public: base64.RawURLEncoding.EncodeToString(public), Sealed: map[string]SealedPayload{}, UpdatedAt: updatedAt}
 	for id, encPub := range recipients {
 		id = strings.ToLower(strings.TrimSpace(id))
-		sealed, err := Seal(encPub, private, GroupKeyDomain, groupMemberSealContext(group, epoch, id))
+		if len(encPub) != 32 && len(encPub) != XWingPublicKeySize {
+			return GroupKeyring{}, GroupEpochKey{}, fmt.Errorf("no usable encryption key for %s", id)
+		}
+		sealed, err := sealToKey(encPub, private, groupMemberSealContext(group, epoch, id))
 		if err != nil {
 			return GroupKeyring{}, GroupEpochKey{}, fmt.Errorf("seal the group key to %s: %w", id, err)
 		}
@@ -271,7 +335,7 @@ func NewGroupKeyring(group string, epoch int, recipients map[string][]byte, earl
 		if e.Epoch >= epoch || len(k.Previous) == MaxGroupKeyEpochs {
 			continue
 		}
-		sealed, err := Seal(public, e.Private, GroupKeyDomain, groupPreviousSealContext(group, e.Epoch, epoch))
+		sealed, err := sealToKey(public, e.Private, groupPreviousSealContext(group, e.Epoch, epoch))
 		if err != nil {
 			return GroupKeyring{}, GroupEpochKey{}, err
 		}
@@ -281,34 +345,43 @@ func NewGroupKeyring(group string, epoch int, recipients map[string][]byte, earl
 }
 
 // Open returns every epoch key the recipient can reach, newest first: the
-// current key sealed to them, then each earlier key sealed to it.
-func (k GroupKeyring) Open(recipient string, encryptionPrivateKey []byte) ([]GroupEpochKey, error) {
+// current key sealed to them, then each earlier key sealed to it. The
+// recipient opens a seal v1 with x25519Private and a seal v2 with kemSeed.
+func (k GroupKeyring) Open(recipient string, x25519Private, kemSeed []byte) ([]GroupEpochKey, error) {
 	sealed, ok := k.Sealed[strings.ToLower(strings.TrimSpace(recipient))]
 	if !ok {
 		return nil, fmt.Errorf("%s holds no key for group %s at epoch %d", recipient, k.Group, k.Epoch)
 	}
-	private, err := OpenSeal(encryptionPrivateKey, sealed, GroupKeyDomain, groupMemberSealContext(k.Group, k.Epoch, recipient))
+	private, err := openWith(x25519Private, kemSeed, sealed, groupMemberSealContext(k.Group, k.Epoch, recipient))
 	if err != nil {
 		return nil, fmt.Errorf("open the group key: %w", err)
 	}
-	public, _ := decodeKey32(k.Public, "public")
-	if derived, err := X25519PublicFromPrivate(private); err != nil || string(derived) != string(public) {
+	public, err := decodeEpochPublic(k.Public, "public")
+	if err != nil {
+		return nil, err
+	}
+	if derived, err := epochPublicOf(private, len(public)); err != nil || string(derived) != string(public) {
 		return nil, errors.New("the group key does not match its public key")
 	}
+	// The current key opens what is sealed to it: as an X25519 key (v1) or
+	// as an X-Wing seed (v2).
 	out := []GroupEpochKey{{Epoch: k.Epoch, Public: public, Private: private}}
 	for _, p := range k.Previous {
-		prev, err := OpenSeal(private, p.Sealed, GroupKeyDomain, groupPreviousSealContext(k.Group, p.Epoch, k.Epoch))
+		prev, err := openWith(private, private, p.Sealed, groupPreviousSealContext(k.Group, p.Epoch, k.Epoch))
 		if err != nil {
 			return nil, fmt.Errorf("open the key of epoch %d: %w", p.Epoch, err)
 		}
-		pub, _ := decodeKey32(p.Public, "previous public")
-		if derived, err := X25519PublicFromPrivate(prev); err != nil || string(derived) != string(pub) {
+		pub, _ := decodeEpochPublic(p.Public, "previous public")
+		if derived, err := epochPublicOf(prev, len(pub)); err != nil || string(derived) != string(pub) {
 			return nil, fmt.Errorf("the key of epoch %d does not match its public key", p.Epoch)
 		}
 		out = append(out, GroupEpochKey{Epoch: p.Epoch, Public: pub, Private: prev})
 	}
 	return out, nil
 }
+
+// PostQuantum reports whether the key is an X-Wing key.
+func (k GroupEpochKey) PostQuantum() bool { return len(k.Public) == XWingPublicKeySize }
 
 // X25519PublicFromPrivate derives an X25519 public key.
 func X25519PublicFromPrivate(private []byte) ([]byte, error) {

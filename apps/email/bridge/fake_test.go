@@ -42,6 +42,8 @@ type fakeID struct {
 	doc     []byte
 	optIn   []byte
 	caps    []byte // capabilities.json; nil = 404
+	kemSeed []byte // set by makePQ
+	kemPuts int    // kem statements PUT through the relay
 }
 
 func newFakeNet(t *testing.T) *fakeNet {
@@ -146,6 +148,28 @@ func (n *fakeNet) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/consume"):
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{}`))
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/identities/") && strings.Count(r.URL.Path, "/") == 2:
+		id, ok := n.ids[strings.TrimPrefix(r.URL.Path, "/identities/")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"identity": id.name, "identity_document": json.RawMessage(id.doc)})
+	case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/identities/") && strings.HasSuffix(r.URL.Path, "/kem"):
+		id, ok := n.ids[strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/identities/"), "/kem")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		var st identity.KEMStatement
+		_ = json.NewDecoder(r.Body).Decode(&st)
+		if _, err := st.Verify(id.name, id.priv.Public().(ed25519.PublicKey)); err != nil {
+			http.Error(w, `{"error":"invalid_kem_statement"}`, http.StatusBadRequest)
+			return
+		}
+		id.doc, _ = identity.AttachKEMStatement(id.doc, st)
+		id.kemPuts++
+		_, _ = w.Write([]byte(`{}`))
 	case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/system/"):
 		body, _ := io.ReadAll(r.Body)
 		n.sys[r.URL.Path] = body
@@ -153,6 +177,23 @@ func (n *fakeNet) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// makePQ publishes id's X-Wing key (PCP-0012) in its document.
+func (n *fakeNet) makePQ(id *fakeID) {
+	n.t.Helper()
+	kemPub, kemSeed, err := identity.DeriveKEMKey(id.seed)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	st, err := identity.NewKEMStatement(id.name, kemPub, time.Now(), id.priv)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	id.doc, _ = identity.AttachKEMStatement(id.doc, st)
+	id.kemSeed = kemSeed
 }
 
 // byDefault makes id's relay offer bridge with email on (receive "on") or
@@ -193,7 +234,7 @@ func (n *fakeNet) delivered(to *fakeID, msgType string) [][]byte {
 		if env.Recipient != to.name || env.Type != msgType {
 			continue
 		}
-		plain, err := identity.OpenSeal(to.encPriv, identity.SealedPayload{
+		plain, err := identity.OpenSealAny(env.Encryption.Alg, to.encPriv, to.kemSeed, identity.SealedPayload{
 			Ciphertext: env.Payload, EphemeralPublicKey: env.Encryption.EphemeralPublicKey, Nonce: env.Encryption.Nonce,
 		}, identity.MessageSealDomain, nil)
 		if err != nil {

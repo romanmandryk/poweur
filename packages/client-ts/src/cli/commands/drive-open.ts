@@ -7,6 +7,7 @@
 import { FileChunkCache } from "../../node/drive-cache.js";
 import { DriveClient } from "../../drive/client.js";
 import { DriveFiles, fileKeys } from "../../drive/files.js";
+import { resolveShareKey } from "../../drive/pq.js";
 import { fromBase64 } from "../../encoding.js";
 import { RelayClient } from "../../http.js";
 import { resolveRecipientRelayUrl } from "../../messages.js";
@@ -25,16 +26,14 @@ export async function openDrive(options: { identity?: string; drive?: string }) 
   const drive = new DriveClient(relay, client.signer, target, new FileChunkCache());
   const files = keys.encryptionPrivateKey
     ? new DriveFiles(drive, {
-      ...fileKeys(keys.signingPrivateKey, keys.encryptionPrivateKey),
+      ...fileKeys(keys.signingPrivateKey, keys.encryptionPrivateKey, keys.kemSeed),
       async authorKey(author: string) {
         const key = await resolveSigningKey(author, nodeResolveOptions());
         if (!key) throw new Error(`cannot resolve ${author}'s signing key`);
         return fromBase64(key);
       },
       async encryptionKey(member: string) {
-        const key = await resolveEncryptionKey(member, nodeResolveOptions());
-        if (!key) throw new Error(`cannot resolve ${member}'s encryption key`);
-        return fromBase64(key);
+        return resolveShareKey(member, nodeResolveOptions());
       },
       // Versions written by a group's members are checked against the
       // group's roster, which the caller can read only if they are in it.

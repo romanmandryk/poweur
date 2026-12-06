@@ -36,6 +36,10 @@ type IdentityDocument struct {
 	MovedTo   string `json:"moved_to,omitempty"`
 	UpdatedAt string `json:"updated_at"`
 	Signature string `json:"signature,omitempty"`
+	// KEM publishes the identity's post-quantum (X-Wing) key (PCP-0012). It
+	// is signed on its own and is never part of CanonicalBytes, so documents
+	// with it still verify under clients that predate it.
+	KEM *KEMStatement `json:"kem,omitempty"`
 }
 
 // NewDocument builds an unsigned v1 document ready for Sign.

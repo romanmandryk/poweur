@@ -12,6 +12,12 @@ export async function historyCommand(argv: string[], streams: Streams): Promise<
   if (before > 0 && !peer) throw new UsageError("history --before needs a conversation");
   const { client } = await openClient({ identity: flagString(args, "use-identity") });
   const store = await client.history();
+  // Peers are domain names, so a bare "rewrap" is never one (EPIC-032 T19).
+  if (peer === "rewrap") {
+    const res = await store.rewrap();
+    return write(streams, flagBool(args, "json"), { logs: res.logs, records: res.records, unchanged: res.unchanged, read_state: res.readState },
+      `re-sealed ${res.logs} conversations (${res.records} messages), ${res.unchanged} already post-quantum, read state re-sealed: ${res.readState}\n`);
+  }
   let records = before > 0 ? await store.before(peer, before) : peer ? await store.tail(peer) : await store.load();
   const thread = flagString(args, "thread");
   if (thread) records = records.filter(record => record.thread_id === thread);

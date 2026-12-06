@@ -1,5 +1,6 @@
 /** Storage-v2 formats and primitives. Authenticated transport and cryptographic primitives. */
 export * from "./crypto.js";
+export * from "./pq.js";
 export * from "./names.js";
 export * from "./records.js";
 export * from "./manifest.js";

@@ -1,15 +1,17 @@
 /** User actions behind the storage-v2 Files destination (E20-T10). */
-import { fromBase64, toBase64url } from "@poweur/client";
+import { toBase64url, type HistoryRewrapResult } from "@poweur/client";
 import {
   OFFER_FORMAT,
   acceptOffer,
   keyBearing,
   shareHash,
+  shareKeyOf,
   validateShareOffer,
   type DriveFiles,
   type Mount,
   type Mounts,
   type OpenFile,
+  type RewrapResult,
   type Share,
   type ShareAccept,
   type ShareOffer,
@@ -285,10 +287,8 @@ export async function acceptBrowserOffer(identity: string, offer: ShareOffer): P
 export async function shareBrowserFile(identity: string, file: OpenFile, member: string, role: ShareRole, expires = ""): Promise<{ share: Share; notified: boolean; reason?: string }> {
   const target = member.trim().toLowerCase();
   const resolved = await lookup(target, relayUrlFor(identity));
-  const published = resolved.document.encryption_public_key;
-  if (!published) throw new Error(`${target} has no published encryption key`);
-  const key = fromBase64(published.replace(/^x25519:/, ""));
-  if (key.length !== 32) throw new Error(`${target} has no valid encryption key`);
+  // Their X-Wing key when they publish one (EPIC-032 T6).
+  const key = shareKeyOf(resolved.document);
 
   const { drive, files } = await openBrowserDrive(identity);
   const share = await files.shareWith(file, target, key, role, expires);
@@ -338,6 +338,20 @@ export async function fileRequestBrowserLink(identity: string, folder: OpenFile,
   const relay = new URL(relayUrlFor(identity));
   const origin = `${relay.protocol}//${share.drive}${relay.port ? `:${relay.port}` : ""}`;
   return { share, url: `${origin}/s/${share.link}#${toBase64url(fragment)}` };
+}
+
+/**
+ * Re-seal this identity's whole drive with post-quantum (X-Wing) seals
+ * (EPIC-032 T6). Keys stay, so content is not re-encrypted; nodes already
+ * post-quantum are skipped, so running it again resumes an interrupted run.
+ */
+export async function rewrapBrowserDrive(identity: string, onProgress?: (done: number) => void): Promise<RewrapResult & { history?: HistoryRewrapResult }> {
+  const { files } = await openBrowserDrive(identity);
+  const res = await files.rewrap(await files.root(), (done) => onProgress?.(done));
+  // Message history and read marks live in the drive too (EPIC-032 T19).
+  const client = clientFor(identity);
+  if (!client) return res;
+  return { ...res, history: await (await client.history()).rewrap() };
 }
 
 export async function revokeBrowserShare(identity: string, share: Share): Promise<void> {

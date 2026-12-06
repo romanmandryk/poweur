@@ -27,6 +27,7 @@ import {
 import { PoweurError, RelayError } from "./errors.js";
 import { defaultFetch } from "./http.js";
 import { INBOX_POLICY_PATH, validateInboxPolicy } from "./policy.js";
+import { kemKeyOf } from "./kem.js";
 import { resolveIdentity } from "./resolve.js";
 import { newThreadId } from "./subject.js";
 import type { InboxPolicy } from "./types.js";
@@ -206,7 +207,8 @@ export class EmailApi {
     const encryptionKey = resolved.document.encryption_public_key;
     if (!encryptionKey) throw new PoweurError("not_found", `${bridge} has no published encryption key`);
     const uploadId = newThreadId();
-    const body = utf8(sealEmailUpload(encryptionKey.replace(/^x25519:/, ""), bytes, uploadId));
+    // PCP-0012: to the bridge's X-Wing key when it publishes one.
+    const body = utf8(sealEmailUpload({ x25519: encryptionKey.replace(/^x25519:/, ""), kem: kemKeyOf(resolved.document) }, bytes, uploadId));
     const digest = hex(sha256Bytes(body));
     const issuedAt = rfc3339();
     const nonce = toBase64url(randomBytes(16));

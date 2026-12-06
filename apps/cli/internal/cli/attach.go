@@ -46,7 +46,21 @@ func ownerFiles(relay, owner string, priv ed25519.PrivateKey, enc []byte) *drive
 	return &driveclient.Files{Client: &driveclient.Client{
 		Relay: relay, Identity: owner, Key: priv,
 		Cache: driveclient.FileCache{Dir: filepath.Join(home, ".poweur", "cache", "drive-chunks")},
-	}, EncryptionKey: enc}
+	}, EncryptionKey: enc, KEMSeed: ownKEMSeed(owner)}
+}
+
+// ownKEMSeed is this machine's X-Wing seed for identity, or nil. Every owner
+// view of the drive needs it: a root sealed post-quantum opens only with it.
+func ownKEMSeed(identityName string) []byte {
+	cfg, err := config.Load()
+	if err != nil || cfg.KeysDir == "" {
+		return nil
+	}
+	seed, err := identity.LoadKEMSeed(cfg.KeysDir, identityName)
+	if err != nil {
+		return nil
+	}
+	return seed
 }
 
 func mkdirDrive(ctx context.Context, files *driveclient.Files, parent *driveclient.File, name string) (*driveclient.File, error) {

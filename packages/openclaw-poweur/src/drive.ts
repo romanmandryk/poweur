@@ -19,6 +19,7 @@ import {
   DriveClient,
   DriveFiles,
   fileKeys,
+  resolveShareKey,
   shareHash,
   validateShareOffer,
   type Mounts,
@@ -44,16 +45,14 @@ export async function openDriveFiles(ctx: AgentContext, drive: string): Promise<
   }
   const driveClient = new DriveClient(relay, client.signer, drive, new FileChunkCache());
   return new DriveFiles(driveClient, {
-    ...fileKeys(keys.signingPrivateKey, keys.encryptionPrivateKey),
+    ...fileKeys(keys.signingPrivateKey, keys.encryptionPrivateKey, keys.kemSeed),
     async authorKey(author: string) {
       const key = await resolveSigningKey(author, nodeResolveOptions());
       if (!key) throw new Error(`cannot resolve ${author}'s signing key`);
       return fromBase64(key);
     },
     async encryptionKey(member: string) {
-      const key = await resolveEncryptionKey(member, nodeResolveOptions());
-      if (!key) throw new Error(`cannot resolve ${member}'s encryption key`);
-      return fromBase64(key);
+      return resolveShareKey(member, nodeResolveOptions());
     },
     async groupMembers(group: string) {
       const { document } = await client.groups.roster(client.signer, group);

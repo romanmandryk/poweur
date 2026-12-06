@@ -61,6 +61,7 @@ Durations use Go syntax with a unit: `60s`, `5m`, `720h`. A bare number such as 
 | `MAX_INBOX_BYTES_TOTAL` | `1073741824` (1 GiB) | Everything queued on the relay together. Queued messages are kept in memory as well as on disk, so this bounds the relay's memory for them |
 | `MAX_ACKS_PER_IDENTITY` | `50` | Pending delivery receipts per identity |
 | `SPOOL_TTL` | `720h` (30 days) | How long undelivered mail waits for a recipient who never returns; `0` disables expiry |
+| `DRIVE_RETENTION` | `720h` (30 days) | How long superseded drive versions stay restorable. A daily collection then deletes them and the chunks only they used, and rewrites old journal segments without their sealed keys (and without the node keys of re-issued shares). After a rewrite the drive loads from its newest snapshot; bucket backups older than this keep the old keys until they expire |
 | `MAX_STREAMS_PER_IDENTITY` | `8` | Concurrent push (SSE) streams per identity; `0` = unlimited |
 | `STREAM_IDLE_TIMEOUT` | `1h` | Closes a push stream regardless of traffic; clients reconnect and catch up from their cursor |
 | `PUSH_VAPID_PRIVATE_KEY` | *(empty: off)* | Turns on background Web Push for installed web apps ([`/push`](/relay/api-reference#background-push)). A raw P-256 private key, base64url; generate one with `poweur-relay vapid-keygen` (in the image: `/relay vapid-keygen`). Keep it: browsers bind every subscription to its public key, so a new key means every device turns notifications on again |

@@ -37,7 +37,7 @@ import (
 
 func runGroup(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: poweur group <create|show|add|remove|send|inbox>")
+		fmt.Fprintln(stderr, "usage: poweur group <create|show|add|remove|rotate|send|inbox>")
 		return 1
 	}
 	switch args[0] {
@@ -49,12 +49,14 @@ func runGroup(args []string, stdout, stderr io.Writer) int {
 		return runGroupUpdate(args[1:], stdout, stderr, true)
 	case "remove":
 		return runGroupUpdate(args[1:], stdout, stderr, false)
+	case "rotate":
+		return runGroupRotate(args[1:], stdout, stderr)
 	case "send":
 		return runGroupSend(args[1:], stdout, stderr)
 	case "inbox":
 		return runGroupInbox(args[1:], stdout, stderr)
 	default:
-		fmt.Fprintln(stderr, "unknown group subcommand (want create, show, add, remove, send, inbox)")
+		fmt.Fprintln(stderr, "unknown group subcommand (want create, show, add, remove, rotate, send, inbox)")
 		return 1
 	}
 }
@@ -328,6 +330,45 @@ func runGroupUpdate(args []string, stdout, stderr io.Writer, add bool) int {
 		"group %s updated (epoch %d)\n  admins:  %s\n  members: %s\n",
 		group.Group, group.Epoch,
 		strings.Join(group.Admins, ", "), strings.Join(group.Members, ", ")))
+}
+
+// runGroupRotate issues a new epoch key with the membership unchanged: how a
+// group made before EPIC-032 moves its key to X-Wing without waiting for a
+// membership change (T7). Earlier epochs are re-sealed under the new key.
+func runGroupRotate(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("group rotate", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	useIdentity := fs.String("use-identity", "", "admin identity")
+	jsonOut := fs.Bool("json", false, "output json")
+	if err := fs.Parse(normalizeArgs(args, map[string]bool{"--json": true})); err != nil {
+		return 1
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "usage: poweur group rotate <group-id>")
+		return 1
+	}
+	gs, ok := openGroupSession(strings.ToLower(strings.TrimSpace(fs.Arg(0))), *useIdentity, stderr)
+	if !ok {
+		return 1
+	}
+	group, ok := gs.load(stderr)
+	if !ok {
+		return 1
+	}
+	if gs.actor != "" && !group.HasAdmin(gs.actor) {
+		fmt.Fprintf(stderr, "%s is not an admin of %s\n", gs.actor, group.Group)
+		return 1
+	}
+	group.Epoch++
+	if !gs.store(group, stderr) {
+		return 1
+	}
+	if err := gs.issueGroupKeys(context.Background(), group); err != nil {
+		fmt.Fprintln(stderr, "epoch saved, but the group key was not issued:", err)
+		return 1
+	}
+	return writeOutput(stdout, *jsonOut, map[string]any{"group": group.Group, "epoch": group.Epoch},
+		fmt.Sprintf("group %s rotated to epoch %d; re-share with `poweur drive rewrap` to move shares to the new key\n", group.Group, group.Epoch))
 }
 
 // newGroupDocument builds the membership document a freshly created group

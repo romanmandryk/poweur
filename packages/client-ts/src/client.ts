@@ -7,6 +7,9 @@
  * layer you have to go through.
  */
 
+import { formatXWingPublicKey, parseXWingPublicKey } from "./crypto/xwing.js";
+import { parseDocument } from "./document.js";
+import { createKEMStatement, kemKeyOf } from "./kem.js";
 import { readAnalyticsPreference, writeAnalyticsPreference } from "./analytics.js";
 import type { Decryptor, Signer } from "./crypto/keys.js";
 import { PoweurError } from "./errors.js";
@@ -123,6 +126,30 @@ export class PoweurClient {
     this.groups = new GroupMessaging({ client: this.relay, resolve: this.#resolveOptions });
   }
 
+  /**
+   * Make sure the published identity document carries this client's
+   * post-quantum key (PCP-0012, EPIC-032 E32-T3). Call it after unlocking:
+   * when the document already has a valid statement for the same key it does
+   * nothing, otherwise it signs a fresh statement and publishes it.
+   *
+   * Returns what happened, so an app can show it in diagnostics. Without a
+   * decryptor that holds an X-Wing key there is nothing to publish.
+   */
+  async ensureKEMPublished(): Promise<"published" | "current" | "no_key"> {
+    const kemPublicKey = this.decryptor?.kemPublicKey;
+    if (!kemPublicKey) return "no_key";
+    const own = await this.identity.get(this.signer.identity);
+    const raw = own.identity_document;
+    if (raw) {
+      const doc = typeof raw === "string" ? parseDocument(raw) : parseDocument(JSON.stringify(raw));
+      const published = kemKeyOf(doc);
+      if (published && formatXWingPublicKey(published) === kemPublicKey) return "current";
+    }
+    const statement = await createKEMStatement(this.signer.identity, parseXWingPublicKey(kemPublicKey), this.signer);
+    await this.identity.publishKEMStatement(this.signer.identity, statement);
+    return "published";
+  }
+
   /** The resolver options this client was built with. */
   get resolveOptions(): ResolveOptions {
     return this.#resolveOptions;
@@ -186,9 +213,10 @@ export class PoweurClient {
     // far it has read each conversation, so a refresh reads only what is new.
     this.#history ??= (async () => {
       const encryptionPrivateKey = await this.decryptor!.privateKeyBytes();
+      const kemSeed = this.decryptor!.kemSeedBytes && this.decryptor!.kemPublicKey ? await this.decryptor!.kemSeedBytes() : null;
       const signBytes = this.signer.signBytes?.bind(this.signer);
       const files = signBytes
-        ? new DriveFiles(new DriveClient(this.relay, this.signer), { sign: signBytes, encryptionPrivateKey })
+        ? new DriveFiles(new DriveClient(this.relay, this.signer), { sign: signBytes, encryptionPrivateKey, kemSeed })
         : undefined;
       return new MessageHistory(this.signer.identity, this.decryptor!, files);
     })();
@@ -209,7 +237,8 @@ export class PoweurClient {
     if (!this.decryptor) throw new PoweurError("invalid_argument", "the consent log needs the identity's encryption key");
     const signBytes = this.signer.signBytes?.bind(this.signer);
     if (!signBytes) throw new PoweurError("unsupported", "the consent log needs a signer for the drive");
-    const files = new DriveFiles(new DriveClient(this.relay, this.signer), { sign: signBytes, encryptionPrivateKey: await this.decryptor.privateKeyBytes() });
+    const kemSeed = this.decryptor.kemSeedBytes && this.decryptor.kemPublicKey ? await this.decryptor.kemSeedBytes() : null;
+    const files = new DriveFiles(new DriveClient(this.relay, this.signer), { sign: signBytes, encryptionPrivateKey: await this.decryptor.privateKeyBytes(), kemSeed });
     return new DriveJsonLog(files, AUTH_LOG_PATH);
   }
 
@@ -566,8 +595,9 @@ export class PoweurClient {
     readReceipts?: InboxPolicy["read_receipts"],
     trustedAuthServices?: string[],
     email?: InboxPolicy["email"],
+    options: { requirePQ?: boolean } = {},
   ): Promise<InboxPolicy> {
-    return writeInboxPolicy(this.system(), mode, anonymous, readReceipts, trustedAuthServices, email);
+    return writeInboxPolicy(this.system(), mode, anonymous, readReceipts, trustedAuthServices, email, options);
   }
 
   /** Our own public profile document, and whether one has been written. */

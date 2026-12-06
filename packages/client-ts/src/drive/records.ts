@@ -1,6 +1,8 @@
 /** Canonical signed append records; Go packages/identity/drive is authoritative. */
 import { sha256 } from "@noble/hashes/sha2.js";
-import { signBytes, verifyBytes, sealWithDomain, openWithDomain } from "../crypto/index.js";
+import { signBytes, verifyBytes } from "../crypto/index.js";
+import { XWING_CIPHERTEXT_SIZE } from "../crypto/xwing.js";
+import { nodeOpener, openWith, sealTo } from "./pq.js";
 import { concatBytes, fromBase64, toBase64url, utf8 } from "../encoding.js";
 import { MAX_CHUNK_BYTES, PADDING_BUCKET, MAX_PLAINTEXT, driveContext } from "./crypto.js";
 import { validateIdentityName } from "../names.js";
@@ -46,7 +48,9 @@ export function validateAppendRecord(record: AppendRecord): void {
     }
   }
   if (record.sealed) {
-    for (const [value, size] of [[record.sealed.ephemeral_public_key, 32], [record.sealed.nonce, 12], [record.sealed.ciphertext, 0]] as const) {
+    // 32-byte ephemeral key for seal v1, the 1120-byte X-Wing encapsulation for v2.
+    const ephemeralSize = strictBase64(record.sealed.ephemeral_public_key).length === XWING_CIPHERTEXT_SIZE ? XWING_CIPHERTEXT_SIZE : 32;
+    for (const [value, size] of [[record.sealed.ephemeral_public_key, ephemeralSize], [record.sealed.nonce, 12], [record.sealed.ciphertext, 0]] as const) {
       if (value.length > Math.ceil(MAX_CHUNK_BYTES * 4 / 3)) throw new Error("sealed field too large");
       const raw = strictBase64(value);
       if (size ? raw.length !== size : raw.length < 16 || raw.length > MAX_CHUNK_BYTES) throw new Error("invalid sealed field length");
@@ -99,7 +103,7 @@ function recordContext(record: AppendRecord): Uint8Array {
 /** Seal to the node's public key without giving the author read access. */
 export function sealRecordContent(record: AppendRecord, nodePublic: Uint8Array, plaintext: Uint8Array): AppendRecord {
   if (plaintext.length > MAX_PLAINTEXT) throw new Error("sealed record exceeds 4 MiB");
-  const payload = sealWithDomain(nodePublic, plaintext, "poweur/drive/record/v1", recordContext(record));
+  const payload = sealTo(nodePublic, plaintext, "poweur/drive/record/v1", recordContext(record));
   const candidate: AppendRecord = { ...record, chunks: [], signature: "", sealed: {
     ephemeral_public_key: payload.ephemeralPublicKey, nonce: payload.nonce, ciphertext: payload.ciphertext,
   } };
@@ -111,7 +115,7 @@ export function sealRecordContent(record: AppendRecord, nodePublic: Uint8Array, 
 export function openRecordContent(record: AppendRecord, nodePrivate: Uint8Array): Uint8Array {
   validateAppendRecord(record);
   if (!record.sealed) throw new Error("record contains chunk references");
-  const plaintext = openWithDomain(nodePrivate, {
+  const plaintext = openWith(nodeOpener(nodePrivate), {
     ephemeralPublicKey: record.sealed.ephemeral_public_key, nonce: record.sealed.nonce, ciphertext: record.sealed.ciphertext,
   }, "poweur/drive/record/v1", recordContext(record));
   if (plaintext.length > MAX_PLAINTEXT) throw new Error("sealed record exceeds 4 MiB");

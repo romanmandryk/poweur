@@ -52,10 +52,11 @@ var helpTree = []cmdHelp{
 		{Name: "dns", Usage: "<identity> " + idFlags, Summary: "Print the DNS records an identity needs"},
 		{Name: "lookup", Usage: "<identity> [--json]", Summary: "Resolve someone else's identity"},
 		{Name: "export", Usage: idFlags, Summary: "Export the identity document"},
+		{Name: "kem", Usage: "[--use-identity=<id>] " + relayFl + " [--json]", Summary: "Publish the identity's post-quantum (X-Wing) key if the relay lacks it"},
 	}},
 	{Name: "key", Summary: "Recover, derive, back up and pair keys and devices", Subs: []subHelp{
 		{Name: "enroll", Usage: "<identity> " + relayFl + " [--label=<text>] [--wait]", Summary: "Pair THIS machine with an existing identity (shows a QR and a code)"},
-		{Name: "approve", Usage: "<pairing-link|code> [--use-identity=<id>] [--seed=<b64url|mnemonic>] [--sas=<digits>] [--no-wait] [--json]", Summary: "Approve another device that is enrolling"},
+		{Name: "approve", Usage: "<pairing-link|code> [--use-identity=<id>] [--seed=<b64url|mnemonic>] [--sas=<digits>] [--no-wait] [--allow-classical] [--json]", Summary: "Approve another device that is enrolling"},
 		{Name: "claim", Usage: "<identity> <code> [--json]", Summary: "Finish a pairing started without --wait"},
 		{Name: "ls", Aliases: []string{"list"}, Usage: "[--use-identity=<id>] " + relayFl + " [--json]", Summary: "List the keys and enrollments the relay holds"},
 		{Name: "recover", Usage: "<identity> --seed <b64url|mnemonic> " + relayFl + " [--parent-domain=<d>] [--json]", Summary: "Restore an identity on this machine from its seed"},
@@ -84,7 +85,7 @@ var helpTree = []cmdHelp{
 		Summary: "Send an encrypted message (or file) to an identity"},
 	{Name: "inbox", Usage: "[--decrypt] " + idFlags, Summary: "Read new messages (--json --decrypt: JSON with each message's plaintext as body)"},
 	{Name: "listen", Usage: "[--once] [--decrypt] " + idFlags, Summary: "Stream incoming messages as they arrive"},
-	{Name: "history", Usage: "[<peer>] [--limit=N] [--before=N] [--thread=<name>] [--by-subject] [--keep-unread] " + idFlags, Summary: "Show past conversations"},
+	{Name: "history", Usage: "[<peer>|rewrap] [--limit=N] [--before=N] [--thread=<name>] [--by-subject] [--keep-unread] " + idFlags, Summary: "Show past conversations; `rewrap` re-seals the archive post-quantum"},
 	{Name: "outbox", Optional: true, Summary: "Messages waiting to be delivered", Subs: []subHelp{
 		{Name: "list", Usage: "[--json]", Summary: "Show queued messages (default)"},
 		{Name: "retry", Usage: "[--json]", Summary: "Try to deliver the queue again"},
@@ -116,7 +117,7 @@ var helpTree = []cmdHelp{
 	}},
 	{Name: "policy", Summary: "Who is allowed to send to you", Subs: []subHelp{
 		{Name: "show", Usage: idFlags, Summary: "Show the current policy"},
-		{Name: "set", Usage: "<open|contacts_only|contacts_and_requests> [--anon-allow=true|false] [--anon-challenge=none|pow] [--anon-bits=N] [--trusted-auth=<bridge id>|none] " + idFlags, Summary: "Change the policy"},
+		{Name: "set", Usage: "<open|contacts_only|contacts_and_requests> [--anon-allow=true|false] [--anon-challenge=none|pow] [--anon-bits=N] [--trusted-auth=<bridge id>|none] [--require-pq=true|false] " + idFlags, Summary: "Change the policy"},
 	}},
 	{Name: "blocks", Summary: "Share and import block lists", Subs: []subHelp{
 		{Name: "export", Usage: "[--name=<n>] [--out=<file>] [--no-publish] " + idFlags, Summary: "Export (and publish) your block list"},
@@ -128,6 +129,7 @@ var helpTree = []cmdHelp{
 		{Name: "show", Usage: "<group-id> [--json]", Summary: "Show a group and its members"},
 		{Name: "add", Usage: "<group-id> [--member=<id> ...] [--admin=<id> ...] [--json]", Summary: "Add members or admins"},
 		{Name: "remove", Usage: "<group-id> [--member=<id> ...] [--admin=<id> ...] [--json]", Summary: "Remove members or admins"},
+		{Name: "rotate", Usage: "<group-id> [--json]", Summary: "Issue a new group key (post-quantum) without changing members"},
 		{Name: "send", Usage: "<group-id> <message> [--subject=<text>] [--thread=<name>]", Summary: "Send to a group"},
 		{Name: "inbox", Usage: "<group-id> [--thread=<name>]", Summary: "Read a group's messages"},
 	}},
@@ -149,6 +151,7 @@ var helpTree = []cmdHelp{
 		{Name: "watch", Usage: "[--count=N] [--timeout=<d>] " + driveFl, Summary: "Stream drive events"},
 		{Name: "share", Usage: "add <path> <member> [--no-offer] | rm <id> [--no-rotate] | ls " + driveFl, Summary: "Share a folder with someone"},
 		{Name: "rotate", Usage: "<path> " + driveFl, Summary: "Rotate a folder's key"},
+		{Name: "rewrap", Usage: "[<path>] [--json]", Summary: "Re-seal drive keys post-quantum (resumable; content is not re-encrypted)"},
 		{Name: "accept", Usage: "<offer.json|->", Summary: "Accept a share offer"},
 		{Name: "mounts", Usage: "[--json]", Summary: "List drives shared with you"},
 		{Name: "shared", Usage: "--drive=<identity> [--json]", Summary: "List what a drive shares with you"},

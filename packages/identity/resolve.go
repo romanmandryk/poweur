@@ -85,6 +85,10 @@ type Result struct {
 	FetchedAt time.Time
 	// Raw is the document as served, for signed (web or stored) results.
 	Raw []byte
+	// KEMHash is the poweur-kemhash DNS commitment, when DNS published one
+	// (PCP-0012). A DNS-only result carries no kem statement; a client that
+	// fetches one elsewhere checks it against this.
+	KEMHash string
 }
 
 // staleCacheTTL is how long a stale result stays in the in-memory cache, so a
@@ -144,11 +148,12 @@ func Resolve(ctx context.Context, identity string, opts ResolveOptions) (Result,
 	}
 
 	var dnsDoc *IdentityDocument
+	var dnsKEMHash string
 	var dnsErr error
 	if !opts.SkipDNS && opts.TXT != nil {
-		doc, err := resolveDNS(ctx, identity, opts.TXT)
+		doc, kemHash, err := resolveDNS(ctx, identity, opts.TXT)
 		if err == nil {
-			dnsDoc = &doc
+			dnsDoc, dnsKEMHash = &doc, kemHash
 		} else {
 			dnsErr = err
 		}
@@ -169,7 +174,10 @@ func Resolve(ctx context.Context, identity string, opts ResolveOptions) (Result,
 		if NormalizePublicKeyKey(webDoc.PublicKey) != NormalizePublicKeyKey(dnsDoc.PublicKey) {
 			return Result{}, errors.New("identity key mismatch between web and DNS sources")
 		}
-		result = Result{Document: *webDoc, Source: SourceBoth, Raw: webRaw}
+		if err := checkKEMCommitment(*webDoc, dnsKEMHash); err != nil {
+			return Result{}, err
+		}
+		result = Result{Document: *webDoc, Source: SourceBoth, Raw: webRaw, KEMHash: dnsKEMHash}
 	case webDoc != nil:
 		result = Result{Document: *webDoc, Source: SourceWeb, Raw: webRaw}
 	case dnsDoc != nil:
@@ -182,6 +190,7 @@ func Resolve(ctx context.Context, identity string, opts ResolveOptions) (Result,
 		} else {
 			result = Result{Document: *dnsDoc, Source: SourceDNS}
 		}
+		result.KEMHash = dnsKEMHash
 	case stale != nil:
 		result = *stale
 	default:
@@ -318,10 +327,10 @@ func resolveWeb(ctx context.Context, identity string, opts ResolveOptions) (Iden
 	return doc, body, nil
 }
 
-func resolveDNS(ctx context.Context, identity string, txt TXTLookup) (IdentityDocument, error) {
+func resolveDNS(ctx context.Context, identity string, txt TXTLookup) (IdentityDocument, string, error) {
 	records, err := txt.LookupTXT(ctx, "_poweur."+identity)
 	if err != nil {
-		return IdentityDocument{}, err
+		return IdentityDocument{}, "", err
 	}
 	pub := ""
 	for _, r := range records {
@@ -332,20 +341,22 @@ func resolveDNS(ctx context.Context, identity string, txt TXTLookup) (IdentityDo
 		}
 	}
 	if pub == "" {
-		return IdentityDocument{}, errors.New("no poweur-pubkey TXT record")
+		return IdentityDocument{}, "", errors.New("no poweur-pubkey TXT record")
 	}
 	// Normalize to ed25519: prefix for document consistency
 	if !strings.HasPrefix(pub, "ed25519:") {
 		pub = "ed25519:" + pub
 	}
 
-	enc := ""
+	enc, kemHash := "", ""
 	encRecords, _ := txt.LookupTXT(ctx, "_poweur-enc."+identity)
 	for _, r := range encRecords {
 		r = strings.TrimSpace(r)
-		if strings.HasPrefix(r, "poweur-enckey=") {
-			enc = strings.TrimPrefix(r, "poweur-enckey=")
-			break
+		if v, ok := strings.CutPrefix(r, "poweur-enckey="); ok && enc == "" {
+			enc = v
+		}
+		if v, ok := strings.CutPrefix(r, "poweur-kemhash="); ok && kemHash == "" {
+			kemHash = v
 		}
 	}
 
@@ -360,7 +371,25 @@ func resolveDNS(ctx context.Context, identity string, txt TXTLookup) (IdentityDo
 		// when built here — callers that need signatures use web. We mark
 		// Signature empty and do not call Verify.
 	}
-	return doc, nil
+	return doc, kemHash, nil
+}
+
+// checkKEMCommitment enforces PCP-0012's DNS commitment: when DNS publishes
+// poweur-kemhash, the web document must carry a valid kem statement for that
+// exact key. A missing or different key fails closed, like a signing-key
+// mismatch: DNS and web disagree about who the identity is.
+func checkKEMCommitment(doc IdentityDocument, dnsKEMHash string) error {
+	if dnsKEMHash == "" {
+		return nil
+	}
+	key, ok, err := doc.VerifiedKEMKey()
+	if err != nil || !ok {
+		return errors.New("post-quantum key mismatch between web and DNS sources: DNS commits to a key the document does not carry")
+	}
+	if KEMKeyHash(key) != dnsKEMHash {
+		return errors.New("post-quantum key mismatch between web and DNS sources")
+	}
+	return nil
 }
 
 // errPrivateAddress is returned when the dialled address is not on the public

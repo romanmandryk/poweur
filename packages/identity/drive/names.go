@@ -56,13 +56,13 @@ func SealName(parentPublic []byte, name string, context []byte) (identity.Sealed
 	if err != nil {
 		return identity.SealedPayload{}, err
 	}
-	return identity.Seal(parentPublic, []byte(normalized), identity.DriveNameDomain, context)
+	return seal(parentPublic, []byte(normalized), identity.DriveNameDomain, context, nil)
 }
 
 // OpenName verifies the encrypted UTF-8 name is already canonical; accepting
 // alternate encodings here would let a signed token mean different names.
 func OpenName(parentPrivate []byte, payload identity.SealedPayload, context []byte) (string, error) {
-	raw, err := identity.OpenSeal(parentPrivate, payload, identity.DriveNameDomain, context)
+	raw, err := open(NodeOpener(parentPrivate), payload, identity.DriveNameDomain, context)
 	if err != nil {
 		return "", err
 	}

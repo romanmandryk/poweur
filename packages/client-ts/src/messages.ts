@@ -11,7 +11,8 @@
  */
 
 import { canonicalAck, canonicalMessage } from "./canonical.js";
-import { decryptMessage, encryptMessage } from "./crypto/index.js";
+import { decryptMessage, decryptionKeysOf, encryptMessage, SEAL_ALG_V2 } from "./crypto/index.js";
+import { kemKeyOf } from "./kem.js";
 import type { Decryptor, Signer } from "./crypto/keys.js";
 import { rfc3339, stripKeyPrefix } from "./encoding.js";
 import { ChallengeRequiredError, PoweurError, RelayError } from "./errors.js";
@@ -25,7 +26,7 @@ import {
 } from "./msgtypes.js";
 import { solvePow } from "./pow.js";
 import { formatBody, newThreadId, parseBody } from "./subject.js";
-import { resolveEncryptionKey, resolveIdentity, type ResolveOptions } from "./resolve.js";
+import { resolveIdentity, type ResolveOptions } from "./resolve.js";
 import {
   isSessionValid,
   sessionProofFrom,
@@ -80,6 +81,12 @@ export const DEFAULT_MAX_STALE_MS = 30 * 24 * 60 * 60 * 1000;
 export interface SendOptions {
   signWith?: SignWith;
   /**
+   * Refuse to seal classically: the caller's contact pin says this recipient
+   * is post-quantum (PCP-0012 §4). Throws `pq_downgrade` when the recipient's
+   * document no longer carries a valid kem statement.
+   */
+  requirePQ?: boolean;
+  /**
    * Envelope type. Leave unset for ordinary chat: absent means `chat.text`,
    * and the absent form is what keeps the canonical string identical to what
    * every pre-typing client produces. Bound into the signature.
@@ -118,6 +125,8 @@ export interface SendResult {
    */
   stale?: boolean;
   identityFetchedAt?: number;
+  /** Sealed with seal v2 (X-Wing): the recipient advertises a post-quantum key. */
+  postQuantum?: boolean;
 }
 
 /**
@@ -187,7 +196,7 @@ export class Messaging {
    */
   async #recipientEncryptionKey(
     recipient: string,
-  ): Promise<{ key: string; resolved: ResolveResult | null }> {
+  ): Promise<{ key: string; kem: Uint8Array | null; resolved: ResolveResult | null }> {
     let resolved: ResolveResult | null = null;
     let resolveError: unknown;
     try {
@@ -196,7 +205,8 @@ export class Messaging {
       resolveError = error;
     }
     if (resolved?.document.encryption_public_key) {
-      return { key: stripKeyPrefix(resolved.document.encryption_public_key), resolved };
+      // PCP-0012: a valid kem statement means seal v2.
+      return { key: stripKeyPrefix(resolved.document.encryption_public_key), kem: kemKeyOf(resolved.document), resolved };
     }
     try {
       const record = await this.client.request<{ encryption_public_key?: string }>({
@@ -204,7 +214,7 @@ export class Messaging {
         path: `/identities/${encodeURIComponent(recipient)}`,
       });
       if (record.encryption_public_key) {
-        return { key: record.encryption_public_key.replace(/^x25519:/, ""), resolved };
+        return { key: record.encryption_public_key.replace(/^x25519:/, ""), kem: null, resolved };
       }
     } catch {
       // Fall through to the typed error below.
@@ -257,8 +267,13 @@ export class Messaging {
         `"${options.type}" is not a known system message type (sys.* is reserved; known: ${SYSTEM_MESSAGE_TYPES.join(", ")})`,
       );
     }
-    const { key: recipientKey, resolved } = await this.#recipientEncryptionKey(recipient);
-    const { payload, encryption } = encryptMessage(recipientKey, plaintext);
+    const { key: recipientKey, kem, resolved } = await this.#recipientEncryptionKey(recipient);
+    // The downgrade rule (PCP-0012 §4): a recipient the caller pinned as
+    // post-quantum is never sent a classical seal.
+    if (options.requirePQ && !kem) {
+      throw new PoweurError("pq_downgrade", `${recipient} used post-quantum encryption before but no longer publishes a post-quantum key; not sent`);
+    }
+    const { payload, encryption } = encryptMessage({ x25519: recipientKey, kem }, plaintext);
 
     const targetRelay =
       options.targetRelayUrl ??
@@ -350,6 +365,7 @@ export class Messaging {
       viaHomeRelay: options.viaHomeRelay === true,
       signWith: mode,
       ...staleInfo,
+      postQuantum: encryption.alg === SEAL_ALG_V2,
     };
   }
 
@@ -509,7 +525,7 @@ export class Messaging {
     });
     const messages = response.messages ?? [];
     if (!decryptor) return messages.map((m) => ({ ...m, plaintext: null }));
-    const key = await decryptor.privateKeyBytes();
+    const key = await decryptionKeysOf(decryptor);
     return messages.map((m) => {
       if (!m.encryption) return { ...m, plaintext: null };
       try {
@@ -526,7 +542,7 @@ export async function decryptInbox(
   decryptor: Decryptor,
   messages: Message[],
 ): Promise<InboxMessage[]> {
-  const key = await decryptor.privateKeyBytes();
+  const key = await decryptionKeysOf(decryptor);
   return messages.map((message) => {
     if (!message.encryption?.alg) return { ...message, plaintext: message.payload };
     try {
@@ -574,14 +590,15 @@ export async function sendAnonymous(
   options: AnonSendOptions = {},
 ): Promise<{ id: string; status: number; targetRelay: string }> {
   const resolveOptions = options.resolve ?? {};
-  const recipientKey = await resolveEncryptionKey(recipient, resolveOptions);
+  const resolved = await resolveIdentity(recipient, resolveOptions);
+  const recipientKey = resolved.document.encryption_public_key ? stripKeyPrefix(resolved.document.encryption_public_key) : "";
   if (!recipientKey) {
     throw new PoweurError(
       "not_found",
       `${recipient} has no published encryption key; anonymous messages must still be encrypted`,
     );
   }
-  const { payload, encryption } = encryptMessage(recipientKey, plaintext);
+  const { payload, encryption } = encryptMessage({ x25519: recipientKey, kem: kemKeyOf(resolved.document) }, plaintext);
   const targetRelay =
     options.targetRelayUrl ??
     (await resolveRecipientRelayUrl(recipient, options.scheme ?? "https", resolveOptions));

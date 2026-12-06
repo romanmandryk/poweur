@@ -282,7 +282,10 @@ func (m Manifest) Validate() error {
 			return errors.New("a replace changes only a file's content")
 		}
 	case OpMove:
-		if m.Parent == "" || m.Folder == "" || !hasName || m.NodeKey == nil || m.ContentKey != nil {
+		// A file's move may also re-seal its content key in place: the
+		// post-quantum re-wrap (EPIC-032 T6) keeps the generation, which the
+		// content's chunk encryption is bound to.
+		if m.Parent == "" || m.Folder == "" || !hasName || m.NodeKey == nil || (m.ContentKey != nil && m.Kind != KindFile) {
 			return errors.New("a move carries the new folder, name and re-sealed node key")
 		}
 	case OpRotate:

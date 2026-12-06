@@ -123,6 +123,7 @@ func releaseRecords(st *state, n *node) {
 	for pos, loc := range n.Records {
 		freed, _ := st.unrefChunks(loc.Chunks)
 		st.Used -= freed
+		st.markRedact(loc.Segment) // its inline sealed payload too
 		delete(n.Records, pos)
 	}
 }

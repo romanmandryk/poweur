@@ -14,6 +14,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 
 import { randomBytes, utf8 } from "../encoding.js";
 import { PoweurError } from "../errors.js";
+import { xwingPublicKey } from "./xwing.js";
 
 /** Length of a master seed in bytes. */
 export const SEED_LEN = 32;
@@ -22,6 +23,8 @@ export const SEED_LEN = 32;
 export const SEED_INFO_SIGNING = "poweur/v1/sign";
 export const SEED_INFO_ENCRYPTION = "poweur/v1/enc";
 export const SEED_INFO_VAULT = "poweur/v1/vault";
+/** HKDF info for the X-Wing (post-quantum) key, PCP-0012. */
+export const SEED_INFO_KEM = "poweur/v1/kem";
 
 /** A fresh random master seed. */
 export function newSeed(): Uint8Array {
@@ -71,4 +74,17 @@ export function deriveEncryptionKey(seed: Uint8Array): DerivedEncryptionKey {
 /** Derive the symmetric key protecting `poweur-sys/private/vault` (E11-T6). */
 export function deriveVaultKey(seed: Uint8Array): Uint8Array {
   return deriveSeedKey(seed, SEED_INFO_VAULT);
+}
+
+export interface DerivedKEMKey {
+  /** The 32-byte X-Wing seed: the private key. */
+  seed: Uint8Array;
+  /** The 1216-byte X-Wing public key. */
+  publicKey: Uint8Array;
+}
+
+/** Derive the identity's X-Wing keypair from the master seed (PCP-0012). */
+export function deriveKEMKey(seed: Uint8Array): DerivedKEMKey {
+  const kemSeed = deriveSeedKey(seed, SEED_INFO_KEM);
+  return { seed: kemSeed, publicKey: xwingPublicKey(kemSeed) };
 }
