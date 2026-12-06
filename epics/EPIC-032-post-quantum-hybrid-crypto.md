@@ -32,7 +32,7 @@
 | **Tier 3 — edges** | | |
 | E32-T14 Web Push: keep message content out of push payloads | done 2026-12-06 | audit clean: identity, kind, count, time; topic hashed. Test pins the fields; no code change |
 | E32-T15 OAuth bridge: RSA-3072 now; add a PQ or P-384 signing alg when clients support it | done 2026-12-06 | RSA-3072, ES384 in JWKS and per client; bridge 0.2.7. ML-DSA JOSE tracked, not shipped |
-| E32-T16 TLS: assert hybrid key exchange on our endpoints | open | Go and Caddy already default to `X25519MLKEM768` |
+| E32-T16 TLS: assert hybrid key exchange on our endpoints | done 2026-12-06 | `tls-pq-check`; CI against the pinned Caddy; production checked 2026-12-06 (Cloudflare edge). Cloudflare → origin hop not visible from outside |
 | E32-T17 Integration journeys and docs | open | throughout |
 | **Added 2026-12-03 after T2** | | |
 | E32-T18 Pairing: move the seed to a new device under X-Wing | done 2026-12-04 | the seed derives the KEM key, so a classical pairing undoes everything; ships with T3 |
@@ -381,10 +381,19 @@ by recipients that pinned it as PQ capable.
 
 ### E32-T16 — TLS: assert hybrid key exchange on our endpoints
 
-- [ ] Integration check that the relay, OAuth and email bridge endpoints negotiate
-      `X25519MLKEM768` (Go `tls.ConnectionState().CurveID`), through Caddy and Cloudflare
-- [ ] Keep `MinVersion: TLS12` for federation with arbitrary hosts; prefer TLS 1.3 among our
-      own hosts
+- [x] Integration check that the relay, OAuth and email bridge endpoints negotiate
+      `X25519MLKEM768` (Go `tls.ConnectionState().CurveID`), through Caddy and Cloudflare:
+      `apps/api/cmd/tls-pq-check`; its unit test covers Go server and client defaults (no code
+      of ours sets `CurvePreferences`); CI serves the pinned `caddy:2.10.2-alpine` with default
+      TLS settings and checks it, and fails if the production Caddyfile narrows key exchange
+- [x] Keep `MinVersion: TLS12` for federation with arbitrary hosts; prefer TLS 1.3 among our
+      own hosts: every Go client and Caddy already pick TLS 1.3 when both ends offer it, so no
+      setting is needed
+
+Production check, 2026-12-06, `tls-pq-check relay.poweur.net:443 oauth.poweur.org:443
+email.poweur.org:443 relay.poweur.org:443`: all TLS 1.3 with X25519MLKEM768 at the Cloudflare
+edge. The Cloudflare → Caddy hop cannot be observed from outside; Cloudflare documents
+post-quantum key exchange to origins that support it, and Caddy 2.10 does.
 
 **Acceptance:** the check runs in CI against a local Caddy, plus a manual production check
 recorded here.
