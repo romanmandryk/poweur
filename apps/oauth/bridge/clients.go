@@ -65,6 +65,9 @@ type Client struct {
 	JWKS    *JWKS  `json:"jwks,omitempty"`
 	JWKSURI string `json:"jwks_uri,omitempty"`
 
+	// IDTokenAlg is RS256 (empty) or ES384 (EPIC-032 T15).
+	IDTokenAlg string `json:"id_token_signed_response_alg,omitempty"`
+
 	// Sector is the host pairwise subjects are derived from. Fixed at
 	// creation: editing redirect URIs never changes a user's `sub`.
 	Sector string `json:"sector,omitempty"`
@@ -130,6 +133,11 @@ func (c *Client) validate(allowHTTP bool) error {
 		}
 	}
 	c.RedirectURIs = clean
+	switch c.IDTokenAlg {
+	case "", AlgRS256, AlgES384:
+	default:
+		return errors.New("id_token_signed_response_alg must be RS256 or ES384")
+	}
 
 	if c.Secret != "" {
 		if c.Source != ClientStatic {

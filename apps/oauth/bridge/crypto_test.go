@@ -77,7 +77,7 @@ func TestKeyRingPersistsSealedAndRotates(t *testing.T) {
 		t.Fatal(err)
 	}
 	set := kr.JWKS()
-	if len(set.Keys) != 2 {
+	if len(set.Keys) != 4 { // an RSA and an ES384 key, before and after
 		t.Fatalf("after rotation %d keys published", len(set.Keys))
 	}
 	if _, err := verifyJWS(oldToken, set); err != nil {
@@ -90,20 +90,69 @@ func TestKeyRingPersistsSealedAndRotates(t *testing.T) {
 	}
 	// After the grace period the old key is unpublished, then deleted.
 	now = now.Add(retiredKeyGrace + time.Minute)
-	if got := len(kr.JWKS().Keys); got != 1 {
+	if got := len(kr.JWKS().Keys); got != 2 {
 		t.Fatalf("after grace %d keys published", got)
 	}
 	if _, err := kr.Rotate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if n, _ := store.keyCount(ctx); n != 2 {
+	if n, _ := store.keyCount(ctx); n != 4 {
 		t.Fatalf("expired keys not deleted: %d stored", n)
 	}
-	if list := kr.List(); len(list) != 2 || !list[0].Published {
+	if list := kr.List(); len(list) != 4 || !list[0].Published {
 		t.Fatalf("list = %+v", list)
 	}
 	if _, err := LoadKeyRing(ctx, store, []byte("short"), clock); err == nil {
 		t.Fatal("short KEK accepted")
+	}
+}
+
+// EPIC-032 T15: new RSA keys are 3072 bits, ES384 signs for clients that
+// ask for it, and a ring from before ES384 gains one without losing its RSA key.
+func TestKeyRingSignsES384AndUpgradesOldRings(t *testing.T) {
+	ctx := context.Background()
+	store, _ := OpenStore(ctx, ":memory:")
+	defer store.Close()
+	kek := make([]byte, 32)
+	rand.Read(kek)
+	now := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	kr := &KeyRing{store: store, kek: kek, now: clock}
+	// An old ring: one RSA key and nothing else.
+	old, _ := rsa.GenerateKey(rand.Reader, 2048)
+	k, _ := newSigningKey(old, now)
+	tx, _ := store.db.BeginTx(ctx, nil)
+	if err := kr.insertKey(ctx, tx, k); err != nil {
+		t.Fatal(err)
+	}
+	tx.Commit()
+
+	kr, err := LoadKeyRing(ctx, store, kek, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kr.activeKey(AlgRS256).kid != k.kid || kr.activeKey(AlgES384) == nil {
+		t.Fatalf("upgrade: %+v", kr.List())
+	}
+	tok, err := kr.SignWith(AlgES384, map[string]any{"sub": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, _, _, _, _ := parseJWS(tok); h.Alg != AlgES384 {
+		t.Fatalf("header alg %s", h.Alg)
+	}
+	if _, err := verifyJWS(tok, kr.JWKS()); err != nil {
+		t.Fatalf("ES384 token does not verify against the JWKS: %v", err)
+	}
+	if _, err := kr.Rotate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if bits := kr.activeKey(AlgRS256).priv.N.BitLen(); bits != 3072 {
+		t.Fatalf("rotated RSA key is %d bits", bits)
+	}
+	c := Client{ID: "app", Name: "App", RedirectURIs: []string{"https://app.example/cb"}, IDTokenAlg: "HS256"}
+	if err := c.validate(false); err == nil {
+		t.Fatal("HS256 accepted for ID tokens")
 	}
 }
 

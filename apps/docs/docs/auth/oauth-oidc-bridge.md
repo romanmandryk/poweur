@@ -278,8 +278,11 @@ the native proof, not of the session cookie.
 - Exact string match on `redirect_uri`, except loopback redirects (`http://127.0.0.1:<any port>/…`,
   `http://[::1]:<any port>/…`) for public clients, per RFC 8252.
 - ID tokens signed **RS256** by default — the one algorithm OIDC Core requires every RP to
-  accept. ES256/EdDSA may be published in addition once the named integrations are tested
-  against them.
+  accept — with 3072-bit keys (older 2048-bit keys retire on the next rotation). An **ES384**
+  key is published beside it; a client that registers `id_token_signed_response_alg: ES384`
+  gets ES384 ID tokens. Neither is post-quantum: a post-quantum JOSE algorithm (ML-DSA,
+  `draft-ietf-cose-dilithium`) is added once relying parties can verify it. Signatures only
+  need to hold while a token is live, so a later break does not expose past sign-ins.
 - Signing keys rotate on a schedule; a retired key stays in JWKS for at least 2× the ID-token
   lifetime plus the longest RP JWKS cache the recipes document (24 h).
 

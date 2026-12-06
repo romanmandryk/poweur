@@ -31,7 +31,7 @@
 | E32-T13 Contacts: pin the PQ keys; refuse downgrade for PQ-capable contacts | done 2026-12-04 | `pq` / `pinned_kem_key`; refused unless the user accepts (CLI `--accept-new-key`, web dialog, SDK `acceptDowngrade`) |
 | **Tier 3 — edges** | | |
 | E32-T14 Web Push: keep message content out of push payloads | done 2026-12-06 | audit clean: identity, kind, count, time; topic hashed. Test pins the fields; no code change |
-| E32-T15 OAuth bridge: RSA-3072 now; add a PQ or P-384 signing alg when clients support it | open | |
+| E32-T15 OAuth bridge: RSA-3072 now; add a PQ or P-384 signing alg when clients support it | done 2026-12-06 | RSA-3072, ES384 in JWKS and per client; bridge 0.2.7. ML-DSA JOSE tracked, not shipped |
 | E32-T16 TLS: assert hybrid key exchange on our endpoints | open | Go and Caddy already default to `X25519MLKEM768` |
 | E32-T17 Integration journeys and docs | open | throughout |
 | **Added 2026-12-03 after T2** | | |
@@ -371,9 +371,11 @@ by recipients that pinned it as PQ capable.
 
 ### E32-T15 — OAuth bridge signing keys
 
-- [ ] RSA-3072 for new signing keys (`rsaKeyBits`); existing keys retire on normal rotation
-- [ ] Offer ES384 in JWKS for clients that support it; track ML-DSA JOSE (`draft-ietf-cose-dilithium`)
-- [ ] Bump the OAuth `bridge.Version`
+- [x] RSA-3072 for new signing keys (`rsaKeyBits`); existing keys retire on normal rotation
+- [x] Offer ES384 in JWKS for clients that support it (`id_token_signed_response_alg`); an old
+      ring gains an ES384 key on start without losing its RSA key. ML-DSA JOSE
+      (`draft-ietf-cose-dilithium`) is tracked: no relying party verifies it yet
+- [x] Bump the OAuth `bridge.Version` (0.2.7)
 
 **Acceptance:** JWKS serves RSA-3072 and ES384 keys, and existing clients keep working.
 

@@ -5,9 +5,12 @@ import (
 	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
@@ -26,7 +29,18 @@ const (
 	accessTokenTTL  = 10 * time.Minute
 	codeTTL         = time.Minute
 	retiredKeyGrace = 24*time.Hour + 2*idTokenTTL
-	rsaKeyBits      = 2048
+	// rsaKeyBits is 3072 (EPIC-032 T15): about 128-bit classical strength,
+	// where 2048 gives about 112. Older 2048-bit keys retire on rotation.
+	rsaKeyBits = 3072
+)
+
+// ID-token signing algorithms. RS256 is the default every client accepts;
+// ES384 is offered beside it for clients that ask for it at registration
+// (`id_token_signed_response_alg`). A post-quantum JOSE algorithm
+// (ML-DSA, draft-ietf-cose-dilithium) is added once clients support it.
+const (
+	AlgRS256 = "RS256"
+	AlgES384 = "ES384"
 )
 
 // KeyRing holds the issuer's signing keys. The newest active key signs; every
@@ -40,8 +54,10 @@ type KeyRing struct {
 }
 
 type signingKey struct {
-	kid       string
+	kid string
+	// Exactly one of priv (RS256) and ec (ES384) is set.
 	priv      *rsa.PrivateKey
+	ec        *ecdsa.PrivateKey
 	createdAt time.Time
 	retiredAt time.Time
 }
@@ -60,12 +76,78 @@ func LoadKeyRing(ctx context.Context, store *Store, kek []byte, now func() time.
 	if err := kr.reload(ctx); err != nil {
 		return nil, err
 	}
-	if len(kr.active()) == 0 {
+	if kr.activeKey(AlgRS256) == nil {
 		if _, err := kr.Rotate(ctx); err != nil {
+			return nil, err
+		}
+	} else if kr.activeKey(AlgES384) == nil {
+		// A ring from before ES384: add one without retiring the RSA key.
+		if err := kr.addES384(ctx); err != nil {
 			return nil, err
 		}
 	}
 	return kr, nil
+}
+
+func (k *signingKey) alg() string {
+	if k.ec != nil {
+		return AlgES384
+	}
+	return AlgRS256
+}
+
+func newES384Key(created time.Time) (*signingKey, error) {
+	priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	der, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(der)
+	return &signingKey{kid: base64.RawURLEncoding.EncodeToString(sum[:12]), ec: priv, createdAt: created.UTC()}, nil
+}
+
+// insertKey seals and stores one key inside tx.
+func (kr *KeyRing) insertKey(ctx context.Context, tx *sql.Tx, k *signingKey) error {
+	var der []byte
+	var err error
+	if k.ec != nil {
+		der, err = x509.MarshalPKCS8PrivateKey(k.ec)
+	} else {
+		der, err = x509.MarshalPKCS8PrivateKey(k.priv)
+	}
+	if err != nil {
+		return err
+	}
+	sealed, err := kr.seal(der, k.kid)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO signing_keys(kid, created_at, retired_at, data) VALUES(?, ?, 0, ?)`,
+		k.kid, k.createdAt.Unix(), sealed)
+	return err
+}
+
+func (kr *KeyRing) addES384(ctx context.Context) error {
+	k, err := newES384Key(kr.now())
+	if err != nil {
+		return err
+	}
+	tx, err := kr.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := kr.insertKey(ctx, tx, k); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return kr.reload(ctx)
 }
 
 // NewMemoryKeyRing is a ring that is never persisted. Tests.
@@ -90,7 +172,11 @@ func NewMemoryKeyRingFromKey(priv *rsa.PrivateKey, now func() time.Time) (*KeyRi
 	if err != nil {
 		return nil, err
 	}
-	return &KeyRing{now: now, keys: []*signingKey{k}}, nil
+	ec, err := newES384Key(now())
+	if err != nil {
+		return nil, err
+	}
+	return &KeyRing{now: now, keys: []*signingKey{k, ec}}, nil
 }
 
 func newSigningKey(priv *rsa.PrivateKey, created time.Time) (*signingKey, error) {
@@ -129,11 +215,18 @@ func (kr *KeyRing) reload(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("signing key %s: %w", kid, err)
 		}
-		priv, ok := pk.(*rsa.PrivateKey)
-		if !ok {
-			return fmt.Errorf("signing key %s is not RSA", kid)
+		k := &signingKey{kid: kid, createdAt: time.Unix(created, 0).UTC()}
+		switch key := pk.(type) {
+		case *rsa.PrivateKey:
+			k.priv = key
+		case *ecdsa.PrivateKey:
+			if key.Curve != elliptic.P384() {
+				return fmt.Errorf("signing key %s is not P-384", kid)
+			}
+			k.ec = key
+		default:
+			return fmt.Errorf("signing key %s is neither RSA nor P-384", kid)
 		}
-		k := &signingKey{kid: kid, priv: priv, createdAt: time.Unix(created, 0).UTC()}
 		if retired != 0 {
 			k.retiredAt = time.Unix(retired, 0).UTC()
 		}
@@ -163,11 +256,7 @@ func (kr *KeyRing) Rotate(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	der, err := x509.MarshalPKCS8PrivateKey(priv)
-	if err != nil {
-		return "", err
-	}
-	sealed, err := kr.seal(der, k.kid)
+	ec, err := newES384Key(now)
 	if err != nil {
 		return "", err
 	}
@@ -180,10 +269,10 @@ func (kr *KeyRing) Rotate(ctx context.Context) (string, error) {
 		`UPDATE signing_keys SET retired_at = ? WHERE retired_at = 0`, now.Unix()); err != nil {
 		return "", err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO signing_keys(kid, created_at, retired_at, data) VALUES(?, ?, 0, ?)`,
-		k.kid, now.Unix(), sealed); err != nil {
-		return "", err
+	for _, key := range []*signingKey{k, ec} {
+		if err := kr.insertKey(ctx, tx, key); err != nil {
+			return "", err
+		}
 	}
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM signing_keys WHERE retired_at != 0 AND retired_at < ?`,
@@ -216,13 +305,29 @@ func (kr *KeyRing) active() []*signingKey {
 	return out
 }
 
-// signer returns the key that signs now.
-func (kr *KeyRing) signer() (*signingKey, error) {
-	active := kr.active()
-	if len(active) == 0 {
-		return nil, errors.New("no active signing key")
+// activeKey is the newest active key for alg, or nil.
+func (kr *KeyRing) activeKey(alg string) *signingKey {
+	for _, k := range kr.active() {
+		if k.alg() == alg {
+			return k
+		}
 	}
-	return active[0], nil
+	return nil
+}
+
+// signer returns the RS256 key that signs now.
+func (kr *KeyRing) signer() (*signingKey, error) {
+	return kr.signerFor(AlgRS256)
+}
+
+func (kr *KeyRing) signerFor(alg string) (*signingKey, error) {
+	if alg == "" {
+		alg = AlgRS256
+	}
+	if k := kr.activeKey(alg); k != nil {
+		return k, nil
+	}
+	return nil, fmt.Errorf("no active %s signing key", alg)
 }
 
 // published returns every key a relying party may still need.
@@ -289,6 +394,14 @@ type JWKS struct {
 func (kr *KeyRing) JWKS() JWKS {
 	set := JWKS{Keys: []JWK{}}
 	for _, k := range kr.published() {
+		if k.ec != nil {
+			set.Keys = append(set.Keys, JWK{
+				Kty: "EC", Use: "sig", Alg: AlgES384, Kid: k.kid, Crv: "P-384",
+				X: base64.RawURLEncoding.EncodeToString(k.ec.PublicKey.X.FillBytes(make([]byte, 48))),
+				Y: base64.RawURLEncoding.EncodeToString(k.ec.PublicKey.Y.FillBytes(make([]byte, 48))),
+			})
+			continue
+		}
 		pub := k.priv.PublicKey
 		set.Keys = append(set.Keys, JWK{
 			Kty: "RSA", Use: "sig", Alg: "RS256", Kid: k.kid,
@@ -301,7 +414,12 @@ func (kr *KeyRing) JWKS() JWKS {
 
 // Sign produces a compact RS256 JWS over claims.
 func (kr *KeyRing) Sign(claims any) (string, error) {
-	k, err := kr.signer()
+	return kr.SignWith(AlgRS256, claims)
+}
+
+// SignWith signs with the active key for alg (RS256 when empty).
+func (kr *KeyRing) SignWith(alg string, claims any) (string, error) {
+	k, err := kr.signerFor(alg)
 	if err != nil {
 		return "", err
 	}
@@ -309,10 +427,19 @@ func (kr *KeyRing) Sign(claims any) (string, error) {
 }
 
 func signJWT(k *signingKey, claims any) (string, error) {
-	header := map[string]string{"alg": "RS256", "typ": "JWT", "kid": k.kid}
+	header := map[string]string{"alg": k.alg(), "typ": "JWT", "kid": k.kid}
 	signingInput, err := jwsSigningInput(header, claims)
 	if err != nil {
 		return "", err
+	}
+	if k.ec != nil {
+		sum := sha512.Sum384([]byte(signingInput))
+		r, s, err := ecdsa.Sign(rand.Reader, k.ec, sum[:])
+		if err != nil {
+			return "", err
+		}
+		sig := append(r.FillBytes(make([]byte, 48)), s.FillBytes(make([]byte, 48))...)
+		return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 	}
 	sum := sha256.Sum256([]byte(signingInput))
 	sig, err := rsa.SignPKCS1v15(rand.Reader, k.priv, crypto.SHA256, sum[:])
