@@ -1,6 +1,6 @@
 # EPIC-032 — Post-quantum hybrid cryptography: hybrid sealing first, hybrid identity signatures next
 
-- **Status:** in progress (T1, T2 done 2026-12-03); proposed 2026-12-03
+- **Status:** all tasks done 2026-12-06 (PR 93), with the follow-ups below left open; proposed 2026-12-03
 - **Priority:** P0 for tier 1 (sealing: harvest-now-decrypt-later exposure is live today), P1 for
   tier 2 (signatures), P2 for tier 3 (edges)
 - **Depends on:** EPIC-001 (identity document, resolution), EPIC-011 (seed, devices, rotation),
@@ -33,10 +33,20 @@
 | E32-T14 Web Push: keep message content out of push payloads | done 2026-12-06 | audit clean: identity, kind, count, time; topic hashed. Test pins the fields; no code change |
 | E32-T15 OAuth bridge: RSA-3072 now; add a PQ or P-384 signing alg when clients support it | done 2026-12-06 | RSA-3072, ES384 in JWKS and per client; bridge 0.2.7. ML-DSA JOSE tracked, not shipped |
 | E32-T16 TLS: assert hybrid key exchange on our endpoints | done 2026-12-06 | `tls-pq-check`; CI against the pinned Caddy; production checked 2026-12-06 (Cloudflare edge). Cloudflare → origin hop not visible from outside |
-| E32-T17 Integration journeys and docs | open | throughout |
+| E32-T17 Integration journeys and docs | done 2026-12-06 | `docs/security/cryptography.md`, linked from `SECURITY.md`; integration journeys per task |
 | **Added 2026-12-03 after T2** | | |
 | E32-T18 Pairing: move the seed to a new device under X-Wing | done 2026-12-04 | the seed derives the KEM key, so a classical pairing undoes everything; ships with T3 |
 | E32-T19 Message history and read state on seal v2; re-wrap | done 2026-12-06 | `history.ts`, `history_drive.go`: self-seals at rest in the drive |
+
+**Left open after T1–T19** (each needs something this PR can't provide):
+
+- Phone benchmark for X-Wing and ML-DSA-65 (T2, T10): needs a real device.
+- The `SEAL_V1_UNTIL` date (T9): an operator decision, once clients that seal v2 have spread.
+- The Cloudflare → origin TLS hop (T16): not observable from outside; check in the Cloudflare
+  dashboard (origin certificate and "Full (strict)").
+- The email bridge's own identity publishes no `pq_sig` statement yet, so mail it sends carries
+  no ML-DSA envelope signature.
+- Session proofs, sign-in assertions, drive manifests and share grants stay Ed25519 (T10).
 
 **Order:** T1 → T2 → T3 + T18 (together) → T4 → T5 → T6–T8, T19 (parallel) → T9. T10 can start alongside T1;
 T11–T13 follow T10. T14–T16 are independent and small. T17 grows with each task.
@@ -468,10 +478,18 @@ recorded here.
 
 ### E32-T17 — Integration journeys and docs
 
-- [ ] `apps/integration`: v1/v2 interop, re-wrap, downgrade refusal, hybrid signatures
-- [ ] `apps/docs`: a "Cryptography" page listing every primitive, what is post-quantum, and what
-      isn't and why (Web Push, WebAuthn)
-- [ ] `SECURITY.md`: link to the page
+- [x] `apps/integration`: v2 across relays and under `require_pq` (`seal_v2_relays_test.go`); v1
+      data read and re-wrapped (`drive_rewrap_test.go`, `history_rewrap_test.go`); classical
+      pairing refused without consent (`pairing_pq_test.go`); hybrid signatures on documents
+      through rotation (`rotate_export_test.go`) and envelopes, with a classical-only envelope
+      from a pinned sender refused (`envelope_pq_test.go`). A send-side downgrade (a pinned
+      contact's document losing its statements) can't be produced against an honest relay, which
+      refuses to drop them; it is covered by unit tests (CLI `decidePQPin`, relay
+      `pq_succession_refused`, SDK `checkPQPin`)
+- [x] `apps/docs`: [Cryptography](../apps/docs/docs/security/cryptography.md) lists every
+      primitive in the Background table, plus the new ones, with its post-quantum status and why
+      Web Push, WebAuthn and the OAuth bridge aren't
+- [x] `SECURITY.md`: links to the page
 
 **Acceptance:** docs list every primitive in the Background table with its status.
 

@@ -116,6 +116,7 @@ const sidebars: SidebarsConfig = {
         'security/model',
         'security/key-management',
         'security/tls',
+        'security/cryptography',
       ],
     },
     {
