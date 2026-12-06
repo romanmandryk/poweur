@@ -20,7 +20,7 @@
     "@poweur/client": "workspace:*",
     "@poweur/faro": "workspace:*",
     "clsx": "^2.1.1",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "lucide-react": "^1.60.0",
     "radix-ui": "^1.8.1",
     "react": "^19.3.1",
