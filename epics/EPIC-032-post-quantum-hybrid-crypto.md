@@ -21,7 +21,7 @@
 | E32-T4 Relay and email bridge accept both seal algorithms | done 2026-12-04 | smaller than planned: v2 keeps v1's wire shape, so relays already carry it; email bridge allowlist + size check left |
 | E32-T5 Senders seal hybrid when the recipient advertises it (CLI, SDK, web) | done 2026-12-04 | every send path picks v2 from a verified statement; DNS-only identities take it from their relay; `require_pq` on relay; OpenClaw 0.1.4 |
 | E32-T6 Drive: hybrid node-key seals; re-wrap job; purge old wraps | done 2026-12-06 | node X-Wing keys; `drive rewrap` (CLI, TS CLI, SDK, web); daily relay GC with journal redaction; bucket scan in integration |
-| E32-T7 Group keys: hybrid epoch keys | open | next epoch rotation migrates |
+| E32-T7 Group keys: hybrid epoch keys | done 2026-12-06 | version 2 keyrings with X-Wing epoch keys (Go, CLI, SDK); `group rotate`; v1 keyrings still open |
 | E32-T8 Email bridge: hybrid blob and upload seals | done 2026-12-04 | bridge 0.1.4 |
 | E32-T9 Retention review: what classical ciphertext we keep, and for how long | open | limits the harvest window |
 | **Tier 2 — hybrid signatures (authenticity)** | | |
@@ -277,10 +277,15 @@ v1.
 
 ### E32-T7 — Group keys: hybrid epoch keys
 
-- [ ] Epoch keypairs become X-Wing keypairs; `group-key.json` publishes the hybrid public key
-- [ ] Member and admin shares sealed with v2; earlier epochs re-sealed under the new epoch
-- [ ] Existing groups migrate on their next membership change, or on an explicit rotation
-- [ ] CLI `group_keys.go` and SDK `groupkeys.ts`
+- [x] Epoch keypairs become X-Wing keypairs; `group-key.json` publishes the hybrid public key —
+      keyring and public document `version: 2`; version 1 (X25519) still opens; shared vector
+      `post-quantum` in `group-keys.json`
+- [x] Member and admin shares sealed with v2; earlier epochs re-sealed under the new epoch —
+      members without an X-Wing key keep seal v1 until they publish one
+- [x] Existing groups migrate on their next membership change, or on an explicit rotation —
+      `poweur group rotate <group>`; `poweur drive rewrap` then re-issues shares to the new key
+- [x] CLI `group_keys.go` and SDK `groupkeys.ts` — drive shares to a group open with either kind
+      of epoch key; integration `TestINT_GROUP_SHARE_01` checks the stored keyring is all v2
 
 **Acceptance:** a group rotated after this change has no epoch key reachable through a v1 seal.
 

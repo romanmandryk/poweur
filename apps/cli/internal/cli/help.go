@@ -129,6 +129,7 @@ var helpTree = []cmdHelp{
 		{Name: "show", Usage: "<group-id> [--json]", Summary: "Show a group and its members"},
 		{Name: "add", Usage: "<group-id> [--member=<id> ...] [--admin=<id> ...] [--json]", Summary: "Add members or admins"},
 		{Name: "remove", Usage: "<group-id> [--member=<id> ...] [--admin=<id> ...] [--json]", Summary: "Remove members or admins"},
+		{Name: "rotate", Usage: "<group-id> [--json]", Summary: "Issue a new group key (post-quantum) without changing members"},
 		{Name: "send", Usage: "<group-id> <message> [--subject=<text>] [--thread=<name>]", Summary: "Send to a group"},
 		{Name: "inbox", Usage: "<group-id> [--thread=<name>]", Summary: "Read a group's messages"},
 	}},

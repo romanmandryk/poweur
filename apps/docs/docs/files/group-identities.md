@@ -118,6 +118,12 @@ group's Poweur ID. Two things make it work:
   current one, so a current member opens shares made at any epoch — including a member added
   later. A removed member gets no key for the new epoch; the sharer's next write rotates the
   node keys and re-issues the share to the new group key.
+- **Post-quantum** (EPIC-032 T7). Keyrings issued now are `version: 2`: the epoch key is an
+  X-Wing keypair (1216-byte public key in `group-key.json`). It is sealed v2 to every member
+  with an X-Wing key, and every earlier epoch is re-sealed v2 to it. Members without an X-Wing
+  key still get seal v1 until they publish one. Version 1 keyrings (X25519 epoch keys) still
+  open. A group moves on its next membership change, or now with `poweur group rotate <group>`.
+  Then `poweur drive rewrap` re-issues shares to the new key.
 
 Members read the keyring through `GET /groups/{group}/keys` (members, admins and the group
 itself; everyone else gets the same `404` as "no such group"). The relay checks on every write

@@ -15,6 +15,8 @@ type groupKeyVector struct {
 	PublicCanonical string         `json:"public_canonical"`
 	Member          string         `json:"member"`
 	MemberPrivate   string         `json:"member_private"`
+	// MemberKEMSeed opens seal v2 member keys (version 2 keyrings).
+	MemberKEMSeed string `json:"member_kem_seed,omitempty"`
 	// Opened are the epoch private keys the member reaches, newest first.
 	Opened []groupOpenedKey `json:"opened"`
 }
@@ -64,7 +66,7 @@ func TestVectors_GroupKeys(t *testing.T) {
 	if err := ring.VerifySignature(pub); err != nil {
 		t.Fatal(err)
 	}
-	opened, err := ring.Open("bob.poweur.net", bobPriv)
+	opened, err := ring.Open("bob.poweur.net", bobPriv, nil)
 	if err != nil || len(opened) != 2 {
 		t.Fatalf("open: %v", err)
 	}
@@ -72,9 +74,46 @@ func TestVectors_GroupKeys(t *testing.T) {
 	if err := doc.Sign(priv); err != nil {
 		t.Fatal(err)
 	}
+	// Version 2 (EPIC-032 T7): an X-Wing epoch key, sealed v2 to bob's X-Wing
+	// key, and the X25519 key of epoch 1 re-sealed v2 to it.
+	nonceFill := byte(0x70)
+	sealV2 := func(recipient, plaintext, context []byte) SealedPayload {
+		nonceFill++
+		out, err := sealV2Deterministic(recipient, plaintext, GroupKeyDomain, context, bytes.Repeat([]byte{nonceFill}, 64), bytes.Repeat([]byte{nonceFill}, 12))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	bobSeed := bytes.Repeat([]byte{0x12}, 32)
+	bobKEM, _ := XWingPublicKey(bobSeed)
+	epochSeed := bytes.Repeat([]byte{0x42}, 32)
+	epochKEM, _ := XWingPublicKey(epochSeed)
+	ringV2 := GroupKeyring{Version: 2, Group: group, Epoch: 2, Public: b64(epochKEM), UpdatedAt: VectorTime,
+		Sealed: map[string]SealedPayload{
+			"bob.poweur.net": sealV2(bobKEM, epochSeed, groupMemberSealContext(group, 2, "bob.poweur.net")),
+			group:            seal(groupEncPub, epochSeed, groupMemberSealContext(group, 2, group)),
+		},
+		Previous: []GroupPreviousKey{{Epoch: 1, Public: b64(epoch1Pub), Sealed: sealV2(epochKEM, epoch1Priv, groupPreviousSealContext(group, 1, 2))}},
+	}
+	if err := ringV2.Sign(priv); err != nil {
+		t.Fatal(err)
+	}
+	openedV2, err := ringV2.Open("bob.poweur.net", bobPriv, bobSeed)
+	if err != nil || len(openedV2) != 2 {
+		t.Fatalf("open v2: %v", err)
+	}
+	docV2 := ringV2.PublicDocument()
+	if err := docV2.Sign(priv); err != nil {
+		t.Fatal(err)
+	}
 	WriteVectors(t, vectorsDir, "group-keys", []groupKeyVector{{
 		Name: "two-epochs", Keyring: ring, Canonical: ring.Canonical(), Public: doc, PublicCanonical: doc.Canonical(),
 		Member: "bob.poweur.net", MemberPrivate: b64(bobPriv),
 		Opened: []groupOpenedKey{{2, b64(opened[0].Private)}, {1, b64(opened[1].Private)}},
+	}, {
+		Name: "post-quantum", Keyring: ringV2, Canonical: ringV2.Canonical(), Public: docV2, PublicCanonical: docV2.Canonical(),
+		Member: "bob.poweur.net", MemberPrivate: b64(bobPriv), MemberKEMSeed: b64(bobSeed),
+		Opened: []groupOpenedKey{{2, b64(openedV2[0].Private)}, {1, b64(openedV2[1].Private)}},
 	}})
 }

@@ -101,7 +101,7 @@ export class GroupMessaging {
    * and the signed roster to present to a relay that does not host the
    * group (`DriveClient.groupRoster`). Verified against the group's own key.
    */
-  async keys(signer: Signer, group: string, encryptionPrivateKey: Uint8Array): Promise<{ keys: GroupEpochKey[]; roster: string }> {
+  async keys(signer: Signer, group: string, encryptionPrivateKey: Uint8Array, kemSeed?: Uint8Array | null): Promise<{ keys: GroupEpochKey[]; roster: string }> {
     const name = group.trim().toLowerCase();
     const { document, relay } = await this.roster(signer, name);
     const resolved = await resolveIdentity(name, this.#options.resolve ?? {});
@@ -111,7 +111,7 @@ export class GroupMessaging {
       throw new PoweurError("invalid_signature", "the group keyring does not verify against its roster");
     }
     return {
-      keys: openGroupKeyring(ring, signer.identity, encryptionPrivateKey),
+      keys: openGroupKeyring(ring, signer.identity, encryptionPrivateKey, kemSeed),
       roster: toBase64url(utf8(JSON.stringify(document))),
     };
   }

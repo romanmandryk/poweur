@@ -191,7 +191,8 @@ export class DriveFiles {
     const groupKeys = share.member && share.member !== this.client.signer.identity ? this.keys.groupKeys?.[share.member.toLowerCase()] : undefined;
     if (groupKeys?.length) {
       for (const key of groupKeys) {
-        try { return openKey(key, payload(share.node_key!), context); } catch { /* sealed at another epoch */ }
+        // An epoch key is X25519 (version 1 keyrings) or an X-Wing seed (version 2).
+        try { return openKeyWith({ x25519: key, kem: key }, payload(share.node_key!), context); } catch { /* sealed at another epoch */ }
       }
       throw new Error("none of the group's keys opens this share; ask for it to be re-issued");
     }

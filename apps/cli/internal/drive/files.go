@@ -323,7 +323,9 @@ func (f *Files) isMine(s protocol.Share) bool {
 func (f *Files) openShareKey(s protocol.Share, context []byte) ([]byte, error) {
 	if keys := f.GroupKeys[strings.ToLower(s.Member)]; s.Member != f.Client.Identity && len(keys) > 0 {
 		for _, k := range keys {
-			if key, err := protocol.OpenKey(k, *s.NodeKey, context); err == nil {
+			// An epoch key is an X25519 key (version 1 keyrings) or an X-Wing
+			// seed (version 2, EPIC-032 T7): the seal says which applies.
+			if key, err := protocol.OpenKeyWith(protocol.Opener{X25519: k, KEM: k}, *s.NodeKey, context); err == nil {
 				return key, nil
 			}
 		}

@@ -37,6 +37,8 @@ func (gs groupSession) issueGroupKeys(ctx context.Context, roster idpkg.ShareGro
 	if err != nil {
 		return fmt.Errorf("no encryption key for group %s on this device: %w", gs.groupID, err)
 	}
+	// The group's X-Wing seed opens (and receives) post-quantum seals (EPIC-032 T7).
+	groupKEM, _ := identity.LoadKEMSeed(cfg.KeysDir, gs.groupID)
 	var earlier []idpkg.GroupEpochKey
 	if raw, status, err := readSysFile(ctx, gs.relayURL, gs.groupID, gs.priv, idpkg.GroupKeysDoc); err == nil && status == http.StatusOK {
 		ring, err := idpkg.ParseGroupKeyring(raw)
@@ -46,7 +48,7 @@ func (gs groupSession) issueGroupKeys(ctx context.Context, roster idpkg.ShareGro
 		if ring.Epoch == roster.Epoch {
 			return nil // already issued for this membership
 		}
-		if earlier, err = ring.Open(gs.groupID, groupEnc); err != nil {
+		if earlier, err = ring.Open(gs.groupID, groupEnc, groupKEM); err != nil {
 			return err
 		}
 	}
@@ -56,17 +58,24 @@ func (gs groupSession) issueGroupKeys(ctx context.Context, roster idpkg.ShareGro
 		return err
 	}
 	recipients[gs.groupID] = groupPub
+	if len(groupKEM) == idpkg.XWingSeedSize {
+		if recipients[gs.groupID], err = idpkg.XWingPublicKey(groupKEM); err != nil {
+			return err
+		}
+	}
 	for _, list := range [][]string{roster.Members, roster.Admins} {
 		for _, id := range list {
 			id = strings.ToLower(strings.TrimSpace(id))
 			if _, done := recipients[id]; done {
 				continue
 			}
-			key, err := identity.LookupEncryptionKey(ctx, id)
+			key, resolved, err := identity.LookupEncryptionKeyCached(ctx, id)
 			if err != nil || len(key) != 32 {
 				return fmt.Errorf("cannot seal the group key to %s: no encryption key (%v)", id, err)
 			}
-			recipients[id] = key
+			// Their X-Wing key when they publish one: the epoch key then
+			// travels under seal v2.
+			recipients[id] = protocol.RecipientPublic(cryptoe2e.RecipientKeysFor(key, recipientDocument(ctx, cfg, id, resolved)))
 		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -161,7 +170,8 @@ func loadGroupAccess(ctx context.Context, cfg config.Config, group, actor string
 	if err := ring.VerifySignature(groupSigning); err != nil || !strings.EqualFold(ring.Group, group) || ring.Epoch != roster.Epoch {
 		return groupAccess{}, fmt.Errorf("the keyring of %s does not verify against its roster", group)
 	}
-	opened, err := ring.Open(actor, actorEnc)
+	actorKEM, _ := identity.LoadKEMSeed(cfg.KeysDir, actor)
+	opened, err := ring.Open(actor, actorEnc, actorKEM)
 	if err != nil {
 		return groupAccess{}, err
 	}
