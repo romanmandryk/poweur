@@ -83,6 +83,27 @@ it("encrypts multi-chunk files, replaces, moves and reopens their key tree", asy
   await expect(files.create(folder, "../escape", "file")).rejects.toThrow();
 }, 60_000);
 
+it("re-wraps a drive whose root is sealed v1 without re-encrypting content, and resumes", async () => {
+  const owner = await createTestIdentity(relay.baseUrl, "rewrap");
+  const client = new DriveClient(owner.client.relay, owner.client.signer);
+  // Without an X-Wing seed the root is sealed to the X25519 key, as before EPIC-032.
+  const legacy = new DriveFiles(client, fileKeys(owner.keys.signingPrivateKey, owner.keys.encryptionPrivateKey!));
+  const folder = await legacy.create(await legacy.root(), "notes", "folder");
+  await legacy.create(folder, "a.txt", "file", new TextEncoder().encode("kept"));
+  const files = new DriveFiles(client, fileKeys(owner.keys.signingPrivateKey, owner.keys.encryptionPrivateKey!, owner.keys.kemSeed));
+  const root = await files.root();
+  expect(root.classical).toBe(true);
+  const seen: string[] = [];
+  const first = await files.rewrap(root, (_done, node, changed) => { if (changed) seen.push(node); });
+  expect(first).toMatchObject({ resealed: 1, rotated: 0, reissued: 0, stale: [] });
+  expect(seen).toEqual([root.manifest.node]);
+  expect((await files.root()).classical).toBeFalsy();
+  expect((await files.rewrap(await files.root())).resealed).toBe(0);
+  const chunks = [];
+  for await (const chunk of files.read(await files.resolve("/notes/a.txt"))) chunks.push(chunk);
+  expect(Buffer.concat(chunks).toString()).toBe("kept");
+}, 60_000);
+
 it("folds an append log and refuses nodes outside a scoped folder", async () => {
   const files = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed));
   const root = await files.root();

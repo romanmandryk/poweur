@@ -20,7 +20,7 @@
 | E32-T3 Seed-derived KEM key; `kem` statement in `id.json`; DNS commitment | done 2026-12-04 | outside `CanonicalBytes`; `PUT /identities/{id}/kem`; `poweur identity kem`; vectors `kem-statements.json` |
 | E32-T4 Relay and email bridge accept both seal algorithms | done 2026-12-04 | smaller than planned: v2 keeps v1's wire shape, so relays already carry it; email bridge allowlist + size check left |
 | E32-T5 Senders seal hybrid when the recipient advertises it (CLI, SDK, web) | done 2026-12-04 | every send path picks v2 from a verified statement; DNS-only identities take it from their relay; `require_pq` on relay; OpenClaw 0.1.4 |
-| E32-T6 Drive: hybrid node-key seals; re-wrap job; purge old wraps | open | at-rest data on relay / S3 |
+| E32-T6 Drive: hybrid node-key seals; re-wrap job; purge old wraps | done 2026-12-06 | node X-Wing keys; `drive rewrap` (CLI, TS CLI, SDK, web); daily relay GC with journal redaction; bucket scan in integration |
 | E32-T7 Group keys: hybrid epoch keys | open | next epoch rotation migrates |
 | E32-T8 Email bridge: hybrid blob and upload seals | done 2026-12-04 | bridge 0.1.4 |
 | E32-T9 Retention review: what classical ciphertext we keep, and for how long | open | limits the harvest window |
@@ -251,15 +251,26 @@ talk (v1). A stripped `kem` statement triggers the warning.
 
 ### E32-T6 — Drive: hybrid node-key seals; re-wrap job; purge old wraps
 
-- [ ] New node keys and share offers sealed with v2 (`DriveSealDomain`/v2); audit
+- [x] New node keys and share offers sealed with v2 (`DriveSealDomain`/v2); audit
       `DriveNameDomain` and `DriveRecordDomain` and move whichever use the identity KEM key
-- [ ] Client-side re-wrap job: walk key records, re-seal to v2, commit. Content is not
-      re-encrypted; only the keys that wrap it change
-- [ ] **Purge:** the storage v2 append log, version history and bucket backups must drop the old
-      v1 wraps, or the re-wrap protects nothing. Document what the relay deletes and when
-- [ ] Progress and resume for large drives; runs in CLI and web
-- [ ] Integration test: drive written under v1, re-wrapped, then verified that no v1 wrap of any
-      node key is left in storage
+      — every node carries an X-Wing key derived from its node key (HKDF, `poweur/drive/node-kem/v1`);
+      keys, names, records, links and shares seal v2 to it, the root to the identity's own X-Wing key
+- [x] Client-side re-wrap job: walk key records, re-seal to v2, commit. Content is not
+      re-encrypted; only the keys that wrap it change — a move in place re-seals node key, name and
+      content key at the same generation (chunk encryption is bound to it); the root rotates
+- [x] **Purge:** the storage v2 append log, version history and bucket backups must drop the old
+      v1 wraps, or the re-wrap protects nothing. Document what the relay deletes and when — the relay
+      never ran drive GC in production; it now collects daily (`DRIVE_RETENTION`, 30 days), rewrites
+      old journal segments without collected envelopes or replaced shares' keys, and drops replaced
+      shares; bucket backups expire after 30 days (`deploy/backup`)
+- [x] Progress and resume for large drives; runs in CLI and web — nodes already post-quantum are
+      skipped; progress callback in the SDK, CLI lines on stderr, a status line in web settings
+- [x] Integration test: drive written under v1, re-wrapped, then verified that no v1 wrap of any
+      node key is left in storage — `TestINT_PQ_DriveRewrapLeavesNoClassicalWraps` scans every
+      object for v1 node-key, name and content-key wraps
+
+Left classical, by design and documented: links made before the upgrade (recreate them), members
+without an X-Wing key (re-issued on a later run), shares to groups (T7), past append records.
 
 **Acceptance:** after the job, a full copy of the bucket contains no node key sealed only with
 v1.

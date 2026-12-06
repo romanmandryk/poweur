@@ -59,7 +59,17 @@ export interface OpenFile {
   /** Published: plaintext name and content key, served at /pub (E20-T5).
    * A public node has no node key (`nodeKey` is empty). */
   public?: boolean;
+  /** An envelope this node opened through (node key, name or content key)
+   * is seal v1 (X25519 only): `rewrap` upgrades it (EPIC-032 T6). */
+  classical?: boolean;
 }
+/** Seal v1: a 32-byte X25519 ephemeral key, not the X-Wing encapsulation. */
+function classicalSeal(p: DriveSealedPayload | undefined | null): boolean {
+  return Boolean(p) && fromBase64(p!.ephemeral_public_key).length === 32;
+}
+/** What `rewrap` did. `stale` shares must be recreated (links, members whose
+ * key did not resolve); `classical` ones went to members with no X-Wing key. */
+export interface RewrapResult { resealed: number; rotated: number; unchanged: number; reissued: number; stale: Share[]; classical: Share[] }
 /** Random-access plaintext source used for bounded-memory uploads. Browser
  * `File` and Node file handles can implement this without loading the whole
  * object into memory. */
@@ -339,6 +349,7 @@ export class DriveFiles {
     const result: OpenFile = { manifest: head, name, folder: info.folder ?? "", nodeKey,
       ...(info.mode === "append" ? { position: info.position ?? 0, trimmedBefore: info.trimmed_before ?? 0 } : {}) };
     if (contentVersion) result.contentKey = openKey(nodeKey, payload(contentVersion.content_key!), this.context(contentVersion, "content-key"));
+    if (classicalSeal(keyVersion.node_key) || classicalSeal(nameVersion?.name) || classicalSeal(contentVersion?.content_key)) result.classical = true;
     this.opened.set(node, result);
     return result;
   }
@@ -572,6 +583,11 @@ export class DriveFiles {
     return this.rotate(await this.open(node));
   }
   async move(file: OpenFile, parent: OpenFile, name: string): Promise<void> {
+    return this.moveIn(file, parent, name, false);
+  }
+  /** move; with resealContent a file's content key is re-sealed in the same
+   * version (the re-wrap, which must keep the generation its chunks use). */
+  private async moveIn(file: OpenFile, parent: OpenFile, name: string, resealContent: boolean): Promise<void> {
     if (parent.manifest.kind !== "folder") throw new Error("not a folder");
     name = normalizeName(name);
     if (Boolean(file.public) !== Boolean(parent.public) && !(file.public && parent.folder === "")) {
@@ -589,8 +605,82 @@ export class DriveFiles {
     m.name = wire(sealName(nodeKEMPublic(parent.nodeKey), name, this.context(m, "name")));
     m.name_hash = nameHash(parent.nodeKey, name);
     m.node_key = wire(sealKey(nodeKEMPublic(parent.nodeKey), file.nodeKey, this.context(m, "node-key")));
+    if (resealContent && m.kind === "file" && file.contentKey) {
+      m.content_key = wire(sealKey(nodeKEMPublic(file.nodeKey), file.contentKey, this.context(m, "content-key")));
+    }
     await this.client.commit({ manifest: await this.signed(m) });
     file.manifest = m; file.name = name; file.folder = parent.manifest.node;
+  }
+  /**
+   * Move `file` and everything below it to post-quantum seals (EPIC-032 T6)
+   * without changing any key, so no content is re-encrypted: a node with a
+   * seal v1 envelope gets a move in place re-sealing its node key, name and
+   * content key (the root a rotation version), and every key-bearing share
+   * still sealed v1 is re-issued v2 and the old one removed. Nodes already
+   * post-quantum are skipped, so an interrupted run resumes. A node waiting
+   * for a rotation after a revocation is rotated (new keys) instead. The
+   * relay drops what was superseded, and redacts it from its journal, at its
+   * collection after DRIVE_RETENTION.
+   */
+  async rewrap(file: OpenFile, progress?: (done: number, node: string, changed: boolean) => void): Promise<RewrapResult> {
+    let parent: OpenFile | undefined;
+    if (file.folder) parent = await this.open(file.folder);
+    else if (!this.owner) throw new Error("only the owner re-wraps the root");
+    if (!parent && !this.keys.kemSeed) throw new Error("this identity has no X-Wing key yet: publish one first");
+    const shares = (await this.client.shares()).shares;
+    const out: RewrapResult = { resealed: 0, rotated: 0, unchanged: 0, reissued: 0, stale: [], classical: [] };
+    let done = 0;
+    const walk = async (node: OpenFile, parent: OpenFile | undefined): Promise<void> => {
+      if (node.public) return;
+      const children = node.manifest.kind === "folder" ? await this.list(node) : [];
+      const info = await this.client.node(node.manifest.node);
+      if (info.rotate_required) {
+        const rotated = await this.rotate(node);
+        out.rotated++; out.reissued += rotated.reissued; out.stale.push(...rotated.stale);
+        progress?.(++done, node.manifest.node, true);
+        return; // rotate re-keyed and re-sealed the whole subtree
+      }
+      let changed = false;
+      if (node.classical) {
+        node = await this.reseal(node, parent);
+        out.resealed++; changed = true;
+      }
+      for (const share of shares.filter(s => s.node === node.manifest.node && keyBearing(s.role) && s.node_key)) {
+        const stale = share.generation < node.manifest.generation;
+        if (!stale && !classicalSeal(share.node_key)) continue;
+        if (share.link || !share.member || !this.keys.encryptionKey) { out.stale.push(share); continue; }
+        const recipient = await this.keys.encryptionKey(share.member).catch(() => undefined);
+        if (!recipient) { out.stale.push(share); continue; }
+        if (recipient.length === 32) {
+          out.classical.push(share);
+          if (!stale) continue;
+        }
+        await this.grant(node, share.member, "", share.role, share.expires ?? "", recipient, undefined, undefined, share.caps, share.pow ?? 0);
+        await this.client.unshare(share.id);
+        out.reissued++; changed = true;
+      }
+      if (!changed) out.unchanged++;
+      progress?.(++done, node.manifest.node, changed);
+      for (const child of children) await walk(child, node);
+    };
+    await walk(file, parent);
+    this.shares = undefined;
+    this.nodeShares.clear();
+    this.opened.clear();
+    return out;
+  }
+  /** Re-seal node's envelopes v2, keys unchanged: a move in place below the
+   * root (the generation, and so the chunks' encryption, stays), a rotation
+   * version for the root, which has no chunks. */
+  private async reseal(node: OpenFile, parent: OpenFile | undefined): Promise<OpenFile> {
+    const out: OpenFile = { ...node, classical: false };
+    if (parent) { await this.moveIn(out, parent, out.name, true); return out; }
+    const m = this.next(node, "rotate");
+    m.generation = node.manifest.generation + 1;
+    m.node_key = wire(sealKey(this.sealTarget(this.keys.encryptionPrivateKey), node.nodeKey, this.context(m, "node-key")));
+    await this.client.commit({ manifest: await this.signed(m) });
+    out.manifest = m;
+    return out;
   }
   async remove(file: OpenFile): Promise<void> {
     const m = this.next(file, "remove"); m.count = 0; m.pages = [];

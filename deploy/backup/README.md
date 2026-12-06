@@ -59,7 +59,9 @@ sessions (memory-only by design). Never run `docker compose down -v` in producti
 `poweur-backup run` stages the database copies in a temporary Docker volume, backs
 everything up in one snapshot tagged `nightly`, deletes snapshots older than 30 days
 (`forget --keep-within 30d --prune`, relative to the newest snapshot), and on Sundays
-verifies a random 10 % of the stored data. Any failure unpauses the bridge, removes the
+verifies a random 10 % of the stored data. Keep that window no longer than the relay's `DRIVE_RETENTION`
+(30 days): after a drive's post-quantum re-wrap, older snapshots are the only place its
+classical key wraps survive (EPIC-032 T6). Any failure unpauses the bridge, removes the
 staging volume and pings the heartbeat's `/fail`.
 
 ## Restoring

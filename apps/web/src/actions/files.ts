@@ -11,6 +11,7 @@ import {
   type Mount,
   type Mounts,
   type OpenFile,
+  type RewrapResult,
   type Share,
   type ShareAccept,
   type ShareOffer,
@@ -337,6 +338,16 @@ export async function fileRequestBrowserLink(identity: string, folder: OpenFile,
   const relay = new URL(relayUrlFor(identity));
   const origin = `${relay.protocol}//${share.drive}${relay.port ? `:${relay.port}` : ""}`;
   return { share, url: `${origin}/s/${share.link}#${toBase64url(fragment)}` };
+}
+
+/**
+ * Re-seal this identity's whole drive with post-quantum (X-Wing) seals
+ * (EPIC-032 T6). Keys stay, so content is not re-encrypted; nodes already
+ * post-quantum are skipped, so running it again resumes an interrupted run.
+ */
+export async function rewrapBrowserDrive(identity: string, onProgress?: (done: number) => void): Promise<RewrapResult> {
+  const { files } = await openBrowserDrive(identity);
+  return files.rewrap(await files.root(), (done) => onProgress?.(done));
 }
 
 export async function revokeBrowserShare(identity: string, share: Share): Promise<void> {
