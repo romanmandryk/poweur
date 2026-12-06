@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -79,7 +80,8 @@ func (h *historyStore) seal(doc any) ([]byte, error) {
 		return nil, err
 	}
 	keys := idpkg.RecipientKeys{X25519: h.encPub}
-	if len(h.kemSeed) > 0 {
+	// The test switch writes history the way clients before EPIC-032 did.
+	if len(h.kemSeed) > 0 && os.Getenv("POWEUR_TEST_DRIVE_CLASSICAL_SEALS") != "1" {
 		if keys.KEM, err = idpkg.XWingPublicKey(h.kemSeed); err != nil {
 			return nil, err
 		}
@@ -193,6 +195,15 @@ func runHistory(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx := context.Background()
 	peer := strings.ToLower(fs.Arg(0))
+	// Peers are domain names, so a bare "rewrap" is never one.
+	if peer == "rewrap" {
+		res, err := store.rewrap(ctx)
+		if err != nil {
+			fmt.Fprintf(stderr, "%v (run it again to resume)\n", err)
+			return 1
+		}
+		return writeOutput(stdout, *jsonOut, res, fmt.Sprintf("re-sealed %d conversations (%d messages), %d already post-quantum, read state re-sealed: %v\n", res.Logs, res.Records, res.Unchanged, res.ReadState))
+	}
 	var positions map[string]uint64
 	var records []idpkg.HistoryRecord
 	if *before > 0 {

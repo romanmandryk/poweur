@@ -767,9 +767,11 @@ function DriveRewrap({ identity }: { identity: string }) {
       const res = await rewrapBrowserDrive(identity, (done) => setStatus(`Checked ${done} items…`));
       const left = res.stale.length ? ` ${res.stale.length} links or shares must be recreated.` : "";
       const classic = res.classical.length ? ` ${res.classical.length} shares stay classical until those people upgrade.` : "";
-      setStatus(res.resealed + res.rotated + res.reissued === 0
+      const chats = res.history?.logs ?? 0;
+      const messages = chats ? ` Re-sealed ${chats} conversations.` : "";
+      setStatus(res.resealed + res.rotated + res.reissued + chats === 0
         ? "Your drive is already post-quantum."
-        : `Upgraded ${res.resealed + res.rotated} items and ${res.reissued} shares.${left}${classic} Old copies are deleted by the relay after its retention period.`);
+        : `Upgraded ${res.resealed + res.rotated} items and ${res.reissued} shares.${messages}${left}${classic} Old copies are deleted by the relay after its retention period.`);
     } catch (err) {
       setStatus(`${errorMessage(err)} — run it again to continue where it stopped.`);
     } finally {
@@ -779,7 +781,7 @@ function DriveRewrap({ identity }: { identity: string }) {
   return (
     <div className="mt-4 border-t border-sep pt-3">
       <SectionLabel>Drive encryption</SectionLabel>
-      <p className="text-[13px] text-muted">Re-seal your files' keys so a future quantum computer cannot open them. Your files are not re-uploaded.</p>
+      <p className="text-[13px] text-muted">Re-seal your files' keys and your message history so a future quantum computer cannot open them. Your files are not re-uploaded.</p>
       <Button id="btn-drive-rewrap" size="sm" className="mt-2.5" disabled={busy} onClick={() => void run()}>
         Upgrade to post-quantum
       </Button>

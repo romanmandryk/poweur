@@ -104,6 +104,30 @@ it("re-wraps a drive whose root is sealed v1 without re-encrypting content, and 
   expect(Buffer.concat(chunks).toString()).toBe("kept");
 }, 60_000);
 
+it("re-wraps v1 history into post-quantum logs, keeps read marks, and resumes", async () => {
+  const erin = await createTestIdentity(relay.baseUrl, "histrewrap");
+  const decryptor = (erin.client as unknown as { decryptor: Decryptor }).decryptor;
+  const files = () => new DriveFiles(new DriveClient(erin.client.relay, erin.client.signer), fileKeys(erin.keys.signingPrivateKey, erin.keys.encryptionPrivateKey!, erin.keys.kemSeed));
+  // Without the X-Wing key, history is sealed v1 as before EPIC-032.
+  const classical: Decryptor = { encryptionPublicKey: decryptor.encryptionPublicKey, privateKeyBytes: () => decryptor.privateKeyBytes() };
+  const legacy = new MessageHistory(erin.identity, classical, files());
+  const peer = "frank.poweur.net";
+  for (const [i, id] of ["a", "b"].entries()) {
+    await legacy.append({ id, sender: peer, recipient: erin.identity, timestamp: `2026-09-28T12:0${i}:00Z`, queue: "inbox", body: `body ${id}` });
+  }
+  await legacy.putReadState({ conversations: { [peer]: { timestamp: "2026-09-28T12:01:00Z", id: "b" } } });
+
+  const history = new MessageHistory(erin.identity, decryptor, files());
+  expect(await history.rewrap()).toEqual({ logs: 1, records: 2, unchanged: 0, readState: true });
+  expect(await history.rewrap()).toEqual({ logs: 0, records: 0, unchanged: 1, readState: false });
+  const fresh = new MessageHistory(erin.identity, decryptor, files());
+  expect((await fresh.conversation(peer)).map(r => r.body)).toEqual(["body a", "body b"]);
+  expect(await fresh.unread()).toEqual({});
+  // New messages land in the renamed log.
+  await fresh.append({ id: "c", sender: peer, recipient: erin.identity, timestamp: "2026-09-28T12:02:00Z", queue: "inbox", body: "body c" });
+  expect((await new MessageHistory(erin.identity, decryptor, files()).conversation(peer)).map(r => r.id)).toEqual(["a", "b", "c"]);
+}, 60_000);
+
 it("folds an append log and refuses nodes outside a scoped folder", async () => {
   const files = new DriveFiles(new DriveClient(alice.client.relay, alice.client.signer), fileKeys(alice.keys.signingPrivateKey, alice.keys.encryptionPrivateKey!, alice.keys.kemSeed));
   const root = await files.root();

@@ -85,7 +85,7 @@ var helpTree = []cmdHelp{
 		Summary: "Send an encrypted message (or file) to an identity"},
 	{Name: "inbox", Usage: "[--decrypt] " + idFlags, Summary: "Read new messages (--json --decrypt: JSON with each message's plaintext as body)"},
 	{Name: "listen", Usage: "[--once] [--decrypt] " + idFlags, Summary: "Stream incoming messages as they arrive"},
-	{Name: "history", Usage: "[<peer>] [--limit=N] [--before=N] [--thread=<name>] [--by-subject] [--keep-unread] " + idFlags, Summary: "Show past conversations"},
+	{Name: "history", Usage: "[<peer>|rewrap] [--limit=N] [--before=N] [--thread=<name>] [--by-subject] [--keep-unread] " + idFlags, Summary: "Show past conversations; `rewrap` re-seals the archive post-quantum"},
 	{Name: "outbox", Optional: true, Summary: "Messages waiting to be delivered", Subs: []subHelp{
 		{Name: "list", Usage: "[--json]", Summary: "Show queued messages (default)"},
 		{Name: "retry", Usage: "[--json]", Summary: "Try to deliver the queue again"},

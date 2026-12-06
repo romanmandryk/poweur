@@ -1,5 +1,5 @@
 /** User actions behind the storage-v2 Files destination (E20-T10). */
-import { toBase64url } from "@poweur/client";
+import { toBase64url, type HistoryRewrapResult } from "@poweur/client";
 import {
   OFFER_FORMAT,
   acceptOffer,
@@ -345,9 +345,13 @@ export async function fileRequestBrowserLink(identity: string, folder: OpenFile,
  * (EPIC-032 T6). Keys stay, so content is not re-encrypted; nodes already
  * post-quantum are skipped, so running it again resumes an interrupted run.
  */
-export async function rewrapBrowserDrive(identity: string, onProgress?: (done: number) => void): Promise<RewrapResult> {
+export async function rewrapBrowserDrive(identity: string, onProgress?: (done: number) => void): Promise<RewrapResult & { history?: HistoryRewrapResult }> {
   const { files } = await openBrowserDrive(identity);
-  return files.rewrap(await files.root(), (done) => onProgress?.(done));
+  const res = await files.rewrap(await files.root(), (done) => onProgress?.(done));
+  // Message history and read marks live in the drive too (EPIC-032 T19).
+  const client = clientFor(identity);
+  if (!client) return res;
+  return { ...res, history: await (await client.history()).rewrap() };
 }
 
 export async function revokeBrowserShare(identity: string, share: Share): Promise<void> {

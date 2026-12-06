@@ -36,7 +36,7 @@
 | E32-T17 Integration journeys and docs | open | throughout |
 | **Added 2026-12-03 after T2** | | |
 | E32-T18 Pairing: move the seed to a new device under X-Wing | done 2026-12-04 | the seed derives the KEM key, so a classical pairing undoes everything; ships with T3 |
-| E32-T19 Message history and read state on seal v2; re-wrap | open | `history.ts`, `history_drive.go`: self-seals at rest in the drive |
+| E32-T19 Message history and read state on seal v2; re-wrap | done 2026-12-06 | `history.ts`, `history_drive.go`: self-seals at rest in the drive |
 
 **Order:** T1 → T2 → T3 + T18 (together) → T4 → T5 → T6–T8, T19 (parallel) → T9. T10 can start alongside T1;
 T11–T13 follow T10. T14–T16 are independent and small. T17 grows with each task.
@@ -417,10 +417,12 @@ delivered seal is v2.
 
 ### E32-T19 — Message history and read state on seal v2; re-wrap
 
-- [ ] History threads and read state (`client-ts/src/history.ts`,
+- [x] History threads and read state (`client-ts/src/history.ts`,
       `apps/cli/internal/cli/history_drive.go`) seal to the owner's X-Wing key once it exists
-- [ ] Readers open both; a re-wrap pass rewrites v1 history documents and drops the old copies
-- [ ] Browser-local caches (`document-store.ts`, `drive-cache.ts`) stay v1: they never leave the
+- [x] Readers open both; a re-wrap pass rewrites v1 history documents and drops the old copies
+      (`poweur history rewrap`, `MessageHistory.rewrap()`, the web upgrade button; the relay
+      drops removed logs' records from the journal at collection)
+- [x] Browser-local caches (`document-store.ts`, `drive-cache.ts`) stay v1: they never leave the
       device
 
 **Acceptance:** after the re-wrap, no history document in the drive is v1-only.

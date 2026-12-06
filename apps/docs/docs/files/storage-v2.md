@@ -390,11 +390,25 @@ Limits:
   rotation, so its old wrap then covers only a retired key.
 - **Members without an X-Wing key** keep classical shares until they publish one. They are
   reported and re-issued on the next run.
-- **Shares to groups** stay classical until group keys move to X-Wing (EPIC-032 T7).
+- **Shares to groups** are re-issued v2 once the group's keyring is version 2 (`poweur group
+  rotate <group>` issues one); until then they stay classical.
 - **Append records** already written stay as written: records are content, not key wraps,
-  and cannot be re-sealed without the guests' keys.
+  and cannot be re-sealed without the guests' keys. Message history is the exception, see
+  below.
 - **Bucket backups** older than the retention period still hold the old wraps. Expire them
   (see `deploy/README.md`).
+
+#### Message history
+
+Conversation logs under `.poweur/private/messages` and `.poweur/private/read-state.json` are
+sealed to the owner's own key, v2 once the identity has an X-Wing key. `poweur history rewrap`
+(CLI and TS CLI), `MessageHistory.rewrap()` (SDK) and the same web button re-seal what is
+still v1. Append records cannot be rewritten, so each log holding a v1 record is copied to
+`<log>.rewrap` with every record re-sealed, the old log is removed and the copy takes its
+name. An interrupted run resumes: a leftover copy is discarded and redone, or renamed if the
+old log is already gone. At collection the relay drops the inline payloads of records whose
+log is removed or trimmed from the journal, so the old records leave storage too. Caches in
+the browser stay v1: they never leave the device.
 
 ## Public folders
 
