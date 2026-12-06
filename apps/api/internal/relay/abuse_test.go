@@ -180,7 +180,7 @@ func TestSenderRelayKey(t *testing.T) {
 		DNSTTL:               time.Minute,
 		ChallengeTTL:         time.Minute,
 		Version:              "test",
-		DataDir:              t.TempDir(),
+		DataDir:              relayTempDir(t),
 		HostedDomains:        []string{"poweur.net"},
 		ResolverAllowPrivate: true,
 		RateLimits:           config.RateLimits{PerMinute: 1000, PerHour: 1000, PerDay: 1000},

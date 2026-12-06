@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,27 @@ type hostedID struct {
 
 // newTestRelay starts a relay with persistence in a temp dir; system files
 // live under it and tests set them with setSysFile.
+// relayTempDir is t.TempDir for a relay's data: the relay writes some
+// objects from background goroutines (roster warm-up, group-share notes), so
+// a write can land while the directory is being removed. Retry the removal
+// instead of failing the test on "directory not empty".
+func relayTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "relay-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for i := 0; i < 50; i++ {
+			if os.RemoveAll(dir) == nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
+	return dir
+}
+
 func newTestRelay(t *testing.T) (*Server, *httptest.Server) {
 	t.Helper()
 	cfg := config.Config{
@@ -36,7 +58,7 @@ func newTestRelay(t *testing.T) (*Server, *httptest.Server) {
 		DNSTTL:               time.Minute,
 		ChallengeTTL:         time.Minute,
 		Version:              "test",
-		DataDir:              t.TempDir(),
+		DataDir:              relayTempDir(t),
 		HostedDomains:        []string{"poweur.net"},
 		ResolverAllowPrivate: true,
 		RateLimits:           config.RateLimits{PerMinute: 100000, PerHour: 100000, PerDay: 100000},

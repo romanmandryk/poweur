@@ -376,6 +376,7 @@ func renderInboxPayload(payload []byte, r inboxRender, stdout, stderr io.Writer)
 			Timestamp  string            `json:"timestamp"`
 			Payload    string            `json:"payload"`
 			Signature  string            `json:"signature"`
+			PQSig      string            `json:"pq_signature,omitempty"`
 			Type       string            `json:"type,omitempty"`
 			ThreadID   string            `json:"thread_id,omitempty"`
 			ExpiresAt  string            `json:"expires_at,omitempty"`
@@ -457,10 +458,19 @@ func renderInboxPayload(payload []byte, r inboxRender, stdout, stderr io.Writer)
 	var archive []idpkg.HistoryRecord
 	defer func() { archiveRecords(r.useIdentity, archive, stderr) }()
 
+	pqCheck := newEnvelopePQChecker(cfg, identityValue, identityPriv)
 	for _, msg := range inbox.Messages {
 		display := msg.Payload
 		decrypted := false
-		if msg.Encryption != nil && msg.Encryption.Alg != "" {
+		refusal := pqCheck.refusal(Message{
+			ID: msg.ID, Sender: msg.Sender, Recipient: msg.Recipient, Timestamp: msg.Timestamp,
+			Payload: msg.Payload, PQSignature: msg.PQSig, Type: msg.Type, ThreadID: msg.ThreadID,
+			ExpiresAt: msg.ExpiresAt, Metadata: msg.Metadata, SessionID: msg.SessionID, Encryption: msg.Encryption,
+		})
+		if refusal != "" {
+			display = "[refused: " + refusal + "]"
+			fmt.Fprintf(stderr, "REFUSED message %s from %s: %s\n", msg.ID, msg.Sender, refusal)
+		} else if msg.Encryption != nil && msg.Encryption.Alg != "" {
 			if !keys.CanOpen(msg.Encryption.Alg) {
 				display = "[encrypted: no local encryption key]"
 			} else {

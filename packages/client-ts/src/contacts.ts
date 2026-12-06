@@ -13,7 +13,8 @@ import type { Decryptor, Signer } from "./crypto/keys.js";
 import { rfc3339, stripKeyPrefix, toBase64url, withEd25519Prefix } from "./encoding.js";
 import { PoweurError } from "./errors.js";
 import { checkContactPQ, kemKeyOf, type PQPinChange } from "./kem.js";
-import { checkContactPQSig } from "./pqsig.js";
+import { adoptSignedDocument, checkContactPQSig, checkEnvelopePQ } from "./pqsig.js";
+import { messageCanonical } from "./messages.js";
 import type { SystemFiles } from "./systemfiles.js";
 import type { RelayClient } from "./http.js";
 import { resolveIdentity, type ResolveOptions } from "./resolve.js";
@@ -25,6 +26,8 @@ import {
   type ContactRequestEntry,
   type ContactState,
   type ContactsFile,
+  type IdentityDocument,
+  type InboxMessage,
 } from "./types.js";
 
 export const CONTACTS_PATH = ".poweur/relay/contacts.json";
@@ -270,6 +273,66 @@ export class Contacts {
     const change = kemChange !== "unchanged" ? kemChange : sigChange;
     if (change !== "unchanged") await this.save(upsertContact(file, updated));
     return { status: change, postQuantum: kem !== null };
+  }
+
+  /**
+   * Apply the recipient rule for hybrid envelope signatures (PCP-0013 §6,
+   * EPIC-032 E32-T12) to a pickup: a message from a contact pinned as
+   * post-quantum capable without a valid `pq_signature` may be forged, so its
+   * plaintext is withheld and `pqRefused` says why. Contacts are read once and
+   * each pinned sender resolved once. Without the contacts file nothing is
+   * pinned to check.
+   */
+  async checkEnvelopes<M extends InboxMessage>(messages: M[]): Promise<M[]> {
+    if (messages.length === 0) return messages;
+    const file = await this.load().catch(() => null);
+    if (!file) return messages;
+    const docs = new Map<string, Promise<IdentityDocument>>();
+    const out: M[] = [];
+    for (const message of messages) {
+      const contact = message.sender ? findContact(file, message.sender) : undefined;
+      if (!contact?.pinned_pq_sig_key) {
+        out.push(message);
+        continue;
+      }
+      const key = message.sender.toLowerCase();
+      if (!docs.has(key)) docs.set(key, this.#senderDocument(message.sender));
+      let reason: string | null = null;
+      try {
+        checkEnvelopePQ(contact, await docs.get(key)!, messageCanonical(message), message.pq_signature);
+      } catch (error) {
+        reason = error instanceof Error ? error.message : String(error);
+      }
+      if (reason) {
+        const { subject: _subject, ...rest } = message;
+        out.push({ ...(rest as M), plaintext: null, pqRefused: reason });
+      } else {
+        out.push(message);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The sender's document for the envelope rule: a DNS-only answer is
+   * unsigned, so the relay's signed copy stands in when DNS confirms its key.
+   */
+  async #senderDocument(sender: string): Promise<IdentityDocument> {
+    const { document } = await resolveIdentity(sender, this.#resolve);
+    if (document.signature || !document.relay) return document;
+    try {
+      const host = document.relay;
+      const base = /^https?:\/\//.test(host) ? host : `${this.#resolve.scheme ?? "https"}://${host}`;
+      const response = await (this.#resolve.fetch ?? fetch)(`${base}/identities/${encodeURIComponent(sender)}`);
+      if (!response.ok) return document;
+      const body = (await response.json()) as { identity_document?: IdentityDocument | string };
+      const raw = body.identity_document;
+      if (!raw) return document;
+      const other = typeof raw === "string" ? (JSON.parse(raw) as IdentityDocument) : raw;
+      return adoptSignedDocument(document, other) ?? document;
+    } catch {
+      return document;
+    }
   }
 
   /** Move a contact's pin to a new key (after a rotation, or on instruction). */

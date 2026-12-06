@@ -11,6 +11,8 @@ export type PoweurErrorCode =
   | "pairing_mismatch"
   | "classical_pairing"
   | "pq_downgrade"
+  | "pq_signature_missing"
+  | "invalid_pq_signature"
   | "pq_required"
   | "invalid_code"
   | "not_found"

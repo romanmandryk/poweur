@@ -34,7 +34,7 @@ func newMeteredRelay(t *testing.T, limits config.RateLimits, zone *fakeResolver)
 		DNSTTL:               time.Minute,
 		ChallengeTTL:         time.Minute,
 		Version:              "test",
-		DataDir:              t.TempDir(),
+		DataDir:              relayTempDir(t),
 		HostedDomains:        []string{"poweur.net"},
 		ResolverAllowPrivate: true,
 		// Deliberately generous: any rejection below must come from the

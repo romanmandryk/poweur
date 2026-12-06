@@ -1,11 +1,13 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/poweur/api/internal/crypto"
 	idpkg "github.com/poweur/identity"
 )
 
@@ -141,4 +143,75 @@ func pqBlocksKEMChange(raw []byte) bool {
 		PQ json.RawMessage `json:"pq_sig"`
 	}
 	return json.Unmarshal(raw, &probe) == nil && len(probe.PQ) > 0
+}
+
+// checkEnvelopePQ verifies a message's pq_signature (PCP-0013 §6) against the
+// ML-DSA key the sender's identity document publishes. A local sender's
+// document comes from this relay; a remote one from the cache the Ed25519
+// check just filled, re-resolved once when the cached key does not verify
+// (the sender may have rotated since). It reports whether the signature was
+// checked: with no ML-DSA key in the document this relay sees (an identity
+// that has not published its statement, or one answered by DNS alone, which
+// is unsigned) there is nothing to check against, and the field is passed on
+// for the recipient, whose rule is the one that counts (PCP-0013 §6).
+func (s *Server) checkEnvelopePQ(ctx context.Context, sender, canonical, pqSignature string) (bool, error) {
+	id := strings.ToLower(sender)
+	check := func(doc idpkg.IdentityDocument) (bool, error) {
+		key, ok, err := doc.VerifiedPQKey()
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			return false, nil
+		}
+		return true, idpkg.VerifyEnvelopePQ(key, canonical, pqSignature)
+	}
+	if raw, ok := s.identities.DocumentJSON(id); ok {
+		doc, err := idpkg.ParseDocument(raw, true)
+		if err != nil {
+			return false, err
+		}
+		return check(doc)
+	}
+	if res, ok := s.idCache.Get(id); ok {
+		if checked, err := check(res.Document); checked && err == nil {
+			return true, nil
+		}
+	}
+	opts := idpkg.ResolveOptions{Scheme: s.cfg.RelayScheme, AllowPrivate: s.cfg.ResolverAllowPrivate, TXT: s.resolver}
+	if s.cfg.ResolverAllowPrivate && s.cfg.RelayAddress != "" {
+		opts.HTTPClient = s.virtualHostClient()
+	}
+	if s.idStore != nil {
+		// The same stored copy the Ed25519 check may have just used while
+		// the sender's host is down (EPIC-029 stale window).
+		opts.Store = idpkg.ReadOnlyStore(s.idStore)
+		opts.MaxStale = s.cfg.StaleIdentityMax
+	}
+	res, err := idpkg.Resolve(ctx, id, opts)
+	if err != nil {
+		// Nothing to check against here; the recipient's rule decides.
+		return false, nil
+	}
+	return check(res.Document)
+}
+
+// admitEnvelopePQ checks msg.PQSignature after the Ed25519 signature has
+// verified, answering 401 invalid_pq_signature when it does not verify under
+// the ML-DSA key the sender's document publishes.
+func (s *Server) admitEnvelopePQ(w http.ResponseWriter, r *http.Request, msg *Message) bool {
+	if msg.PQSignature == "" {
+		return true
+	}
+	var encMeta *crypto.EncryptionMeta
+	if msg.Encryption != nil {
+		encMeta = &crypto.EncryptionMeta{Alg: msg.Encryption.Alg, EphemeralPublicKey: msg.Encryption.EphemeralPublicKey, Nonce: msg.Encryption.Nonce}
+	}
+	canonical := crypto.CanonicalMessageEnvelope(msg.Sender, msg.Recipient, msg.Timestamp, msg.Payload,
+		msg.ID, msg.SessionID, msg.Type, msg.ThreadID, msg.ExpiresAt, msg.Metadata, encMeta)
+	if _, err := s.checkEnvelopePQ(r.Context(), msg.Sender, canonical, msg.PQSignature); err != nil {
+		writeError(w, http.StatusUnauthorized, "invalid_pq_signature", err.Error())
+		return false
+	}
+	return true
 }

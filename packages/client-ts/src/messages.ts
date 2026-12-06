@@ -11,6 +11,7 @@
  */
 
 import { canonicalAck, canonicalMessage } from "./canonical.js";
+import { signEnvelopePQ } from "./pqsig.js";
 import { decryptMessage, decryptionKeysOf, encryptMessage, SEAL_ALG_V2 } from "./crypto/index.js";
 import { kemKeyOf } from "./kem.js";
 import type { Decryptor, Signer } from "./crypto/keys.js";
@@ -316,20 +317,12 @@ export class Messaging {
     }
 
     const signWithKey = async (current: Message, active: StoredSession | null) => {
-      const canonical = canonicalMessage({
-        sender: current.sender,
-        recipient: current.recipient,
-        timestamp: current.timestamp,
-        payload: current.payload,
-        id: current.id,
-        ...(current.session_id ? { sessionId: current.session_id } : {}),
-        encryption: current.encryption ?? null,
-        ...(current.type ? { type: current.type } : {}),
-        ...(current.thread_id ? { threadId: current.thread_id } : {}),
-        ...(current.expires_at ? { expiresAt: current.expires_at } : {}),
-        ...(current.metadata ? { metadata: current.metadata } : {}),
-      });
+      const canonical = messageCanonical(current);
       const keyHolder = active ? sessionSigner(active) : signer;
+      // PCP-0013 §6: the identity's ML-DSA key signs the same string, whether
+      // the Ed25519 signature is by the session or the identity key.
+      const pq = await signEnvelopePQ(signer, canonical);
+      if (pq) current.pq_signature = pq;
       return keyHolder.sign(canonical, "base64std");
     };
 
@@ -654,4 +647,21 @@ export async function sendAnonymous(
     );
   }
   return { id, status: response.status, targetRelay };
+}
+
+/** The canonical string a message envelope's signatures cover. */
+export function messageCanonical(m: Message): string {
+  return canonicalMessage({
+    sender: m.sender,
+    recipient: m.recipient,
+    timestamp: m.timestamp,
+    payload: m.payload,
+    id: m.id,
+    ...(m.session_id ? { sessionId: m.session_id } : {}),
+    encryption: m.encryption ?? null,
+    ...(m.type ? { type: m.type } : {}),
+    ...(m.thread_id ? { threadId: m.thread_id } : {}),
+    ...(m.expires_at ? { expiresAt: m.expires_at } : {}),
+    ...(m.metadata ? { metadata: m.metadata } : {}),
+  });
 }

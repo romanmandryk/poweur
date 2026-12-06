@@ -153,3 +153,28 @@ func AdoptKEMStatement(doc, other IdentityDocument, dnsKEMHash string) (Identity
 	}
 	return candidate, true
 }
+
+// AdoptSignedDocument returns the relay's signed copy in place of a document
+// built from DNS records alone, when that copy is signed by the key DNS
+// confirmed: same identity and key, a valid document signature, a KEM key
+// that matches the DNS commitment (when DNS publishes one), and a pq_sig
+// statement, if any, that verifies. The signed copy is what a PCP-0013
+// statement covers, so without it a DNS-resolved identity could never be
+// pinned or checked as post-quantum (EPIC-032 E32-T12).
+func AdoptSignedDocument(doc IdentityDocument, raw []byte, dnsKEMHash string) (IdentityDocument, bool) {
+	if doc.Signature != "" {
+		return doc, false
+	}
+	other, err := ParseDocument(raw, true)
+	if err != nil || !strings.EqualFold(doc.Identity, other.Identity) ||
+		NormalizePublicKeyKey(doc.PublicKey) != NormalizePublicKeyKey(other.PublicKey) {
+		return doc, false
+	}
+	if key, ok, err := other.VerifiedKEMKey(); err != nil || (dnsKEMHash != "" && (!ok || KEMKeyHash(key) != dnsKEMHash)) {
+		return doc, false
+	}
+	if _, _, err := other.VerifiedPQKey(); err != nil {
+		return doc, false
+	}
+	return other, true
+}

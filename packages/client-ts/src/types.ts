@@ -36,6 +36,11 @@ export interface Message {
   payload: string;
   signature: string;
   /**
+   * ML-DSA-65 by the sender's `pq_sig` key over the same canonical string
+   * (PCP-0013 §6, EPIC-032 E32-T12). Outside the canonical string.
+   */
+  pq_signature?: string;
+  /**
    * Envelope-level type; bound into the signature. Absent means
    * `chat.text` — see `normalizeMessageType`. `sys.*` is reserved for the
    * platform and a relay refuses an unregistered one.
@@ -68,6 +73,12 @@ export interface InboxMessage extends Message {
   plaintext: string | null;
   subject?: string;
   decryptError?: string;
+  /**
+   * Set when the sender is pinned as post-quantum capable and this envelope
+   * lacks a valid `pq_signature` (PCP-0013 §6): the message may be forged,
+   * so `plaintext` is withheld.
+   */
+  pqRefused?: string;
 }
 
 export const ACK_TYPE_DELIVERY = "ack";

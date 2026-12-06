@@ -213,17 +213,18 @@ func (s *Server) meterRequestRelay(ctx context.Context, sender string) (ratelimi
 // storedFromMessage converts the wire envelope for queue storage.
 func storedFromMessage(msg Message) storage.StoredMessage {
 	stored := storage.StoredMessage{
-		ID:        msg.ID,
-		Sender:    msg.Sender,
-		Recipient: msg.Recipient,
-		Timestamp: msg.Timestamp,
-		Payload:   msg.Payload,
-		Signature: msg.Signature,
-		Type:      msg.Type,
-		ThreadID:  msg.ThreadID,
-		ExpiresAt: msg.ExpiresAt,
-		Metadata:  msg.Metadata,
-		SessionID: msg.SessionID,
+		ID:          msg.ID,
+		Sender:      msg.Sender,
+		Recipient:   msg.Recipient,
+		Timestamp:   msg.Timestamp,
+		Payload:     msg.Payload,
+		Signature:   msg.Signature,
+		PQSignature: msg.PQSignature,
+		Type:        msg.Type,
+		ThreadID:    msg.ThreadID,
+		ExpiresAt:   msg.ExpiresAt,
+		Metadata:    msg.Metadata,
+		SessionID:   msg.SessionID,
 	}
 	if msg.Encryption != nil {
 		stored.Encryption = &storage.StoredEncryptionMeta{

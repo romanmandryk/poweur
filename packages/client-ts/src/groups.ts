@@ -6,6 +6,7 @@ import { kemKeyOf } from "./kem.js";
 import type { Signer } from "./crypto/keys.js";
 import { fromBase64, rfc3339, stripKeyPrefix, toBase64url, utf8 } from "./encoding.js";
 import { PoweurError } from "./errors.js";
+import { signEnvelopePQ } from "./pqsig.js";
 import { openGroupKeyring, verifyGroupKeyring, verifyGroupPublicKey, type GroupEpochKey, type GroupKeyring, type GroupPublicKey } from "./groupkeys.js";
 import { RelayClient } from "./http.js";
 import { newMessageId } from "./ids.js";
@@ -179,12 +180,15 @@ export class GroupMessaging {
         ...(options.type ? { type: options.type } : {}),
         ...(options.expiresAt ? { expires_at: options.expiresAt } : {}),
       };
-      message.signature = await signer.sign(canonicalMessage({
+      const canonical = canonicalMessage({
         sender: message.sender, recipient: message.recipient, timestamp: message.timestamp,
         payload: message.payload, id: message.id, encryption: message.encryption,
         ...(message.type ? { type: message.type } : {}), threadId,
         ...(message.expires_at ? { expiresAt: message.expires_at } : {}), metadata,
-      }), "base64std");
+      });
+      message.signature = await signer.sign(canonical, "base64std");
+      const pq = await signEnvelopePQ(signer, canonical);
+      if (pq) message.pq_signature = pq;
       envelopes.push(message);
     }
     const response = await relay.request<GroupFanoutResponse>({

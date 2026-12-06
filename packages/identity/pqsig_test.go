@@ -136,7 +136,12 @@ type pqVectorFile struct {
 	PQSeed   string          `json:"pq_seed"`
 	PQKey    string          `json:"pq_public_key"`
 	Signing  string          `json:"signing_bytes"`
-	Invalid  []struct {
+	// Envelope is a PCP-0013 §6 message signature over a canonical string.
+	Envelope struct {
+		Canonical   string `json:"canonical"`
+		PQSignature string `json:"pq_signature"`
+	} `json:"envelope"`
+	Invalid []struct {
 		Name     string          `json:"name"`
 		Document json.RawMessage `json:"document"`
 	} `json:"invalid"`
@@ -154,6 +159,8 @@ func TestVectors_PQStatements(t *testing.T) {
 		PQKey:    FormatPQPublicKey(pub),
 		Signing:  string(PQStatementSigningBytes(doc.Identity, *doc.PQ)),
 	}
+	out.Envelope.Canonical = "alice.poweur.net\nbob.poweur.net\n2026-12-06T10:00:00Z\nciphertext\nid:msg_01\nenc:xwing-chacha20-poly1305:ZXBo:bm9uY2U"
+	out.Envelope.PQSignature, _ = SignEnvelopePQ(pqSeed, out.Envelope.Canonical)
 	add := func(name string, d IdentityDocument) {
 		raw, _ := json.Marshal(d)
 		out.Invalid = append(out.Invalid, struct {

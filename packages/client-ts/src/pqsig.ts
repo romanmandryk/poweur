@@ -13,8 +13,8 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { parseEd25519PublicKey, verifyBytes } from "./crypto/index.js";
 import type { Signer } from "./crypto/keys.js";
 import { PQ_KEY_PREFIX, PQ_PUBLIC_KEY_SIZE, pqPublicKey, pqSign, pqVerify } from "./crypto/mldsa.js";
-import { canonicalDocument } from "./document.js";
-import { fromBase64, rfc3339, toBase64url, utf8 } from "./encoding.js";
+import { canonicalDocument, verifyDocument } from "./document.js";
+import { fromBase64, rfc3339, toBase64Std, toBase64url, utf8 } from "./encoding.js";
 import { PoweurError } from "./errors.js";
 import { kemKeyHash, verifiedKEMKey } from "./kem.js";
 import type { IdentityDocument, PQStatement } from "./types.js";
@@ -148,4 +148,81 @@ export function checkContactPQSig<C extends { identity: string; pinned_pq_sig_ke
   if (!contact.pinned_pq_sig_key) return { contact: { ...contact, pinned_pq_sig_key: pin }, change: "first_seen" };
   if (contact.pinned_pq_sig_key !== pin) return { contact: { ...contact, pinned_pq_sig_key: pin }, change: "key_changed" };
   return { contact, change: "unchanged" };
+}
+
+/** ML-DSA context string for message envelopes (PCP-0013 §6). */
+export const PQ_CONTEXT_MESSAGE = "poweur/message/v1";
+
+/**
+ * The envelope's `pq_signature`: ML-DSA-65 over the canonical message string,
+ * base64 (standard) like `signature`. `undefined` when the signer has no
+ * ML-DSA key. The relay drops it while the identity has not published its
+ * statement, so signing early costs only bytes.
+ */
+export async function signEnvelopePQ(signer: Signer, canonical: string): Promise<string | undefined> {
+  if (!signer.pqSign || !signer.pqPublicKey) return undefined;
+  return toBase64Std(await signer.pqSign(utf8(canonical), PQ_CONTEXT_MESSAGE));
+}
+
+/** Check an envelope `pq_signature` against a raw ML-DSA key. */
+export function verifyEnvelopePQ(key: Uint8Array, canonical: string, pqSignature: string): boolean {
+  let sig: Uint8Array;
+  try {
+    sig = fromBase64(pqSignature);
+  } catch {
+    return false;
+  }
+  return pqVerify(key, utf8(canonical), PQ_CONTEXT_MESSAGE, sig);
+}
+
+/**
+ * The recipient rule (PCP-0013 §6), twin of Go `CheckEnvelopePQ`: an envelope
+ * from a contact with a pinned ML-DSA key needs a `pq_signature` that
+ * verifies under the key the sender's current document publishes. Throws
+ * `pq_signature_missing`, `pq_downgrade` (no valid statement, or an unsigned
+ * DNS-only document) or `invalid_pq_signature`. Unpinned contacts pass.
+ */
+export function checkEnvelopePQ(
+  contact: { identity: string; pinned_pq_sig_key?: string },
+  doc: IdentityDocument,
+  canonical: string,
+  pqSignature: string | undefined,
+): void {
+  if (!contact.pinned_pq_sig_key) return;
+  if (!pqSignature) {
+    throw new PoweurError("pq_signature_missing", "envelope has no pq_signature, but the sender's ML-DSA key is pinned");
+  }
+  const key = doc.signature ? pqKeyOf(doc) : null;
+  if (!key) {
+    throw new PoweurError(
+      "pq_downgrade",
+      `${contact.identity} signed with a post-quantum key before but its identity no longer carries a valid post-quantum signature`,
+    );
+  }
+  if (!verifyEnvelopePQ(key, canonical, pqSignature)) {
+    throw new PoweurError("invalid_pq_signature", "pq_signature does not verify under the sender's ML-DSA key");
+  }
+}
+
+/**
+ * Twin of Go `AdoptSignedDocument`: a document built from DNS alone is
+ * unsigned, so it cannot carry a PCP-0013 statement. The relay's signed copy
+ * stands in when it is signed by the key DNS confirmed and any `pq_sig` in it
+ * verifies; `null` otherwise.
+ */
+export function adoptSignedDocument(dnsDoc: IdentityDocument, other: IdentityDocument): IdentityDocument | null {
+  if (dnsDoc.signature) return null;
+  try {
+    verifyDocument(other);
+    if (other.identity.toLowerCase() !== dnsDoc.identity.toLowerCase()) return null;
+    if (stripPrefix(other.public_key) !== stripPrefix(dnsDoc.public_key)) return null;
+    verifiedPQKey(other);
+  } catch {
+    return null;
+  }
+  return other;
+}
+
+function stripPrefix(key: string): string {
+  return key.replace(/^ed25519:/, "");
 }

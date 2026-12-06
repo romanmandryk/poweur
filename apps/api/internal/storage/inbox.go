@@ -11,7 +11,10 @@ type StoredMessage struct {
 	Timestamp string `json:"timestamp"`
 	Payload   string `json:"payload"`
 	Signature string `json:"signature"`
-	Type      string `json:"type,omitempty"`
+	// PQSignature is handed back so recipients that pinned the sender's
+	// ML-DSA key can check it (PCP-0013 §6).
+	PQSignature string `json:"pq_signature,omitempty"`
+	Type        string `json:"type,omitempty"`
 	// ThreadID, ExpiresAt and Metadata are part of what the sender signed
 	// (EPIC-009 E09-T3), so the spool has to hand them back verbatim: a
 	// recipient that recomputes the canonical string without them would

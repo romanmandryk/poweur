@@ -261,7 +261,7 @@ func TestRegistrationPowGate(t *testing.T) {
 	cfg := config.Config{
 		ListenAddr: ":0", RelayAddress: "relay.test", RelayScheme: "http",
 		DNSTTL: time.Minute, ChallengeTTL: time.Minute, Version: "test",
-		DataDir: t.TempDir(), HostedDomains: []string{"poweur.net"},
+		DataDir: relayTempDir(t), HostedDomains: []string{"poweur.net"},
 		ResolverAllowPrivate: true,
 		RegistrationGate:     "pow", RegistrationPowBits: 8,
 		RateLimits: config.RateLimits{PerMinute: 100000, PerHour: 100000, PerDay: 100000},

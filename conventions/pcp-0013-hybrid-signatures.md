@@ -97,16 +97,41 @@ signature.
 ## 5. Not covered (yet)
 
 Session proofs, relay sign-in, EPIC-008/022 sign-in assertions, drive manifests and share
-grants keep Ed25519 alone; E32-T10 records why. Envelopes are §6 (E32-T12).
+grants keep Ed25519 alone; E32-T10 records why. Envelopes are §6.
+
+## 6. Message envelopes (E32-T12)
+
+- **Field:** `pq_signature` on the message envelope (`POST /messages`, group fan-out, pickup):
+  base64 (standard, padded, like `signature`) ML-DSA-65 by the sender identity's `pq_sig` key
+  over the **same canonical string** the Ed25519 `signature` covers, with ML-DSA context
+  `poweur/message/v1`. It sits outside the canonical string. A session-signed envelope still
+  carries the identity's ML-DSA signature: the session key is Ed25519 only.
+- **Senders** with an ML-DSA seed add it to every envelope (+4.4 KB).
+- **Relays** check it when present against the ML-DSA key in the sender's identity document
+  (local, cached, or re-resolved once when the cached key fails, after a rotation) and refuse a
+  failure with `401 invalid_pq_signature`. When the document they see carries no ML-DSA key
+  (not published yet, or a DNS-only answer, which is unsigned) they pass the field on: the
+  recipient's rule is the one that counts. Relays do not require it.
+- **Recipients** (Go `CheckEnvelopePQ`, TS `checkEnvelopePQ`): an envelope from a contact with
+  `pinned_pq_sig_key` must carry a `pq_signature` that verifies under the key the sender's
+  current document publishes (a changed key is accepted as §4 accepts it). A missing or invalid
+  one, or a document with no valid statement, means the envelope is not opened: the CLI shows
+  it as refused, the SDK returns it with `pqRefused` and no plaintext, the web shows it as not
+  opened. Envelopes from contacts without the pin are not checked.
+- **DNS-only identities:** a document built from DNS records is unsigned and cannot carry a
+  statement, so verifiers fetch the identity's relay copy and use it when it is signed by the
+  key DNS confirmed, matches the DNS kemhash commitment, and its `pq_sig` (if any) verifies
+  (Go `AdoptSignedDocument`, TS `adoptSignedDocument`).
 
 ## Compatibility
 
-Old verifiers ignore `pq_sig`. Documents grow by about 7 KB (11 KB during a key change), so
+Old verifiers ignore `pq_sig` and `pq_signature`. Documents grow by about 7 KB (11 KB during a key change), so
 resolvers accept documents up to 32 KB (was 16 KB).
 
 ## Reference
 
-- Go: `packages/identity/pqsig.go`, `contacts_pq.go`; relay `apps/api/internal/relay/pq.go`
-- TS: `packages/client-ts/src/pqsig.ts`, `src/crypto/mldsa.ts`
-- Vectors: `packages/identity/testdata/vectors/pq-statements.json`
+- Go: `packages/identity/pqsig.go`, `pqenvelope.go`, `contacts_pq.go`; relay
+  `apps/api/internal/relay/pq.go`; CLI `apps/cli/internal/cli/pq_envelope.go`
+- TS: `packages/client-ts/src/pqsig.ts`, `src/crypto/mldsa.ts`, `Contacts.checkEnvelopes`
+- Vectors: `packages/identity/testdata/vectors/pq-statements.json` (statement and envelope)
 - FIPS 204 (ML-DSA); `@noble/post-quantum`; `github.com/cloudflare/circl/sign/mldsa/mldsa65`

@@ -22,7 +22,7 @@ func operatorServer(t *testing.T, token string) (*Server, *httptest.Server) {
 	cfg := config.Config{
 		RelayAddress:     "relay.test",
 		RelayScheme:      "http",
-		DataDir:          t.TempDir(),
+		DataDir:          relayTempDir(t),
 		HostedDomains:    []string{"poweur.net"},
 		RegistrationGate: RegistrationGatePow,
 		NamePolicy:       idpkg.NamePolicy{MinLen: 6, MaxLen: 24},

@@ -262,6 +262,9 @@ func (s *Server) handleGroupMessagesPost(w http.ResponseWriter, r *http.Request)
 		if !s.validateGroupEnvelope(w, r, group, req.Envelopes[i], req.Envelopes[0]) {
 			return
 		}
+		if !s.admitEnvelopePQ(w, r, &req.Envelopes[i]) {
+			return
+		}
 	}
 
 	// Rate limit once per fan-out, charged to the verified sender. Charging

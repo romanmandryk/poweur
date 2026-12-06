@@ -19,7 +19,7 @@ import (
 )
 
 func TestHostedRegistrationAndWellKnown(t *testing.T) {
-	dir := t.TempDir()
+	dir := relayTempDir(t)
 	cfg := config.Config{
 		ListenAddr:           ":0",
 		RelayAddress:         "relay.test",

@@ -804,6 +804,7 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 			Encryption: encMeta,
 		}
 		msg.Signature = signMessage(identityPriv, msg)
+		msg.PQSignature = pqSignMessage(msg)
 
 		resp, err := SendMessage(context.Background(), targetURL, msg)
 		if err != nil {
@@ -892,6 +893,7 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 		Encryption:   encMeta,
 	}
 	msg.Signature = signMessage(sessionPriv, msg)
+	msg.PQSignature = pqSignMessage(msg)
 
 	resp, err := SendMessage(context.Background(), targetURL, msg)
 	if err != nil {
@@ -916,6 +918,7 @@ func runSend(args []string, stdout, stderr io.Writer) int {
 		msg.SessionID = sess.SessionID
 		msg.SessionProof = sessionProofFrom(sess)
 		msg.Signature = signMessage(sessionPriv, msg)
+		msg.PQSignature = pqSignMessage(msg)
 		resp, err = SendMessage(context.Background(), targetURL, msg)
 		if err != nil {
 			return queueOfflineSend(identityValue, targetURL, msg, useViaHomeRelay, identityPriv,
@@ -1809,6 +1812,12 @@ func sessionProofFrom(sess session.Session) *SessionProof {
 // @poweur/client): id, session, enc, type, thread, expires, meta:<key> in
 // ascending key order.
 func signMessage(priv ed25519.PrivateKey, msg Message) string {
+	sig := ed25519.Sign(priv, []byte(canonicalMessageString(msg)))
+	return base64.StdEncoding.EncodeToString(sig)
+}
+
+// canonicalMessageString is the string signMessage signs.
+func canonicalMessageString(msg Message) string {
 	parts := []string{msg.Sender, msg.Recipient, msg.Timestamp, msg.Payload}
 	if msg.ID != "" {
 		parts = append(parts, "id:"+msg.ID)
@@ -1829,9 +1838,31 @@ func signMessage(priv ed25519.PrivateKey, msg Message) string {
 		parts = append(parts, "expires:"+msg.ExpiresAt)
 	}
 	parts = append(parts, idpkg.MetadataLines(msg.Metadata)...)
-	canonical := strings.Join(parts, "\n")
-	sig := ed25519.Sign(priv, []byte(canonical))
-	return base64.StdEncoding.EncodeToString(sig)
+	return strings.Join(parts, "\n")
+}
+
+// pqSignMessage returns the envelope's pq_signature (PCP-0013 §6): ML-DSA-65
+// by the sender identity's pq_sig key over the canonical string, or "" when
+// the identity has no ML-DSA seed. The relay drops it while the identity has
+// not published its statement, so signing early costs only bytes.
+func pqSignMessage(msg Message) string {
+	// Integration tests stand in for a forger who holds only the Ed25519 key.
+	if os.Getenv("POWEUR_TEST_CLASSICAL_ENVELOPES") != "" {
+		return ""
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return ""
+	}
+	pqSeed, err := identity.LoadPQSeed(cfg.KeysDir, msg.Sender)
+	if err != nil {
+		return ""
+	}
+	sig, err := idpkg.SignEnvelopePQ(pqSeed, canonicalMessageString(msg))
+	if err != nil {
+		return ""
+	}
+	return sig
 }
 
 // signIdentityRegistration builds the canonical signing string for a

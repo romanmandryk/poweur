@@ -282,6 +282,8 @@ describe("bodyFor", () => {
     expect(previewFor(expiring)).toMatch(/^soon gone · ⏳ /);
     expect(bodyFor(msg({ type: "chat.attachment", metadata: { attachment_name: "a.pdf" } }))).toBe("📎 a.pdf");
     expect(bodyFor(msg({ plaintext: null }))).toBe("🔒 Could not decrypt");
+    // EPIC-032 T12: a classical-only envelope from a sender pinned as post-quantum.
+    expect(bodyFor(msg({ plaintext: null, pqRefused: "missing" }))).toMatch(/post-quantum signature/);
   });
 });
 

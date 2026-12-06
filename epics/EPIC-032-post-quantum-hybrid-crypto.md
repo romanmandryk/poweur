@@ -27,7 +27,7 @@
 | **Tier 2 — hybrid signatures (authenticity)** | | |
 | E32-T10 Spike: signature scheme and sizes (ML-DSA-65 vs SLH-DSA, where each goes) | done 2026-12-06 | Ed25519 + ML-DSA-65; documents and envelopes now, sign-in and manifests later. Phone benchmark open |
 | E32-T11 Identity document v2: hybrid-signed canonical form | done 2026-12-06 | `pq_sig` statement (PCP-0013) beside the v1 document; relay succession rules; contact pins |
-| E32-T12 Hybrid signatures on envelopes, session proofs and sign-in | open | per T10's decision |
+| E32-T12 Hybrid signatures on envelopes, session proofs and sign-in | done 2026-12-06 | envelopes: `pq_signature`, relay checks, pinned recipients refuse classical-only (CLI, SDK, web). Session proofs and sign-in deferred per T10 |
 | E32-T13 Contacts: pin the PQ keys; refuse downgrade for PQ-capable contacts | done 2026-12-04 | `pq` / `pinned_kem_key`; refused unless the user accepts (CLI `--accept-new-key`, web dialog, SDK `acceptDowngrade`) |
 | **Tier 3 — edges** | | |
 | E32-T14 Web Push: keep message content out of push payloads | done 2026-12-06 | audit clean: identity, kind, count, time; topic hashed. Test pins the fields; no code change |
@@ -401,10 +401,16 @@ unaffected.
 
 ### E32-T12 — Hybrid signatures on envelopes, session proofs and sign-in
 
-- [ ] Per T10: add the PQ signature to the canonical signing string's container (envelope field),
-      session proofs and EPIC-008 / EPIC-022 sign-in assertions
-- [ ] Relay verifies both when present; per-contact pins decide when "both" is required
-- [ ] Bump relay, CLI, SDK, web and OAuth bridge patch versions
+- [x] Per T10: envelope field `pq_signature` (PCP-0013 §6), signed by the CLI (direct, offline
+      queue, group fan-out), the SDK and the web app (through the SDK). Session proofs and
+      EPIC-008 / EPIC-022 sign-in assertions stay Ed25519 per T10's decision (live and
+      short-lived, nothing to harvest)
+- [x] Relay verifies it when present; per-contact pins decide when it is required (CLI inbox
+      refuses, SDK `pqRefused`, web "not opened")
+- [x] DNS-only identities: verifiers use the relay's signed copy under the DNS-confirmed key
+      (`AdoptSignedDocument`), so their statements can be pinned and checked
+- [x] Versions: relay, CLI, SDK and web already bumped in this PR; the OAuth bridge is unchanged
+      by this task
 
 **Acceptance:** an envelope from a PQ-capable sender with only the Ed25519 signature is rejected
 by recipients that pinned it as PQ capable.

@@ -928,6 +928,9 @@ func (s *Server) handleMessagesPost(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "signature verification failed (key source: "+source+")")
 		return
 	}
+	if !s.admitEnvelopePQ(w, r, &msg) {
+		return
+	}
 	s.rememberSender(msg.Sender, source)
 	if !refuseExpiredEnvelope(w, msg) {
 		return

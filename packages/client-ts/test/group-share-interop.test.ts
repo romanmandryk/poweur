@@ -82,7 +82,7 @@ it("a TypeScript member opens and writes the group folder the Go CLI shared", as
   await goCli(["drive", "put", plan, "/Crew/plan.md", "--use-identity", crew, "--json"]);
   await goCli(["drive", "share", "add", "/Crew", crew, "--role", "write", "--no-offer", "--use-identity", crew, "--json"]);
 
-  const { keys, roster } = await bob.client.groups.keys(bob.client.signer, crew, bob.keys.encryptionPrivateKey!);
+  const { keys, roster } = await bob.client.groups.keys(bob.client.signer, crew, bob.keys.encryptionPrivateKey!, bob.keys.kemSeed);
   expect(keys.length).toBeGreaterThan(0);
   const client = new DriveClient(bob.client.relay, bob.client.signer, crew);
   client.groupRoster = roster;

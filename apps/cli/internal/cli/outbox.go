@@ -109,6 +109,7 @@ func queueOfflineSend(identityValue, target string, msg Message, viaHome bool, p
 	msg.SessionID = ""
 	msg.SessionProof = nil
 	msg.Signature = signMessage(priv, msg)
+	msg.PQSignature = pqSignMessage(msg)
 	if err := queueOutbox(identityValue, target, msg, viaHome, cause); err != nil {
 		recordSendFailure(identityValue, msg.ID, msg.Recipient, viaHome, "queue failed: "+err.Error())
 		fmt.Fprintln(stderr, "could not queue message:", err)

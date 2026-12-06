@@ -233,27 +233,26 @@ func loadDecryptKeys(keysDir, identityValue string) cryptoe2e.DecryptKeys {
 	return keys
 }
 
-// relayKEMCache holds statements fetched from relays for this process, so
-// one send does not fetch twice (the pin check and the seal).
-var relayKEMCache sync.Map // identity + signing key → *idpkg.KEMStatement (nil: none)
+// relayDocCache holds what recipientDocument made of a DNS answer for this
+// process, so one send does not fetch twice (the pin check and the seal).
+var relayDocCache sync.Map // identity + signing key → idpkg.IdentityDocument
 
-// recipientDocument is res.Document, completed with the kem statement from
-// the recipient's own relay when DNS alone answered (no web host for the
-// identity). The statement is signed by the identity key DNS confirmed and
-// must match the DNS kemhash commitment when there is one, so the relay can
-// withhold it but not forge one (PCP-0012 §3).
+// recipientDocument is res.Document when it came from the web, and otherwise
+// (DNS alone answered: no web host for the identity) the recipient relay's
+// signed copy when it is signed by the key DNS confirmed and matches the DNS
+// kemhash commitment (EPIC-032 E32-T12: a PCP-0013 statement covers only the
+// signed copy). Failing that, the DNS document completed with the relay's
+// kem statement, signed by the same key (PCP-0012 §3). Either way the relay
+// can withhold, not forge.
 func recipientDocument(ctx context.Context, cfg config.Config, recipient string, res idpkg.Result) idpkg.IdentityDocument {
-	if res.Document.KEM != nil || res.Source != idpkg.SourceDNS {
+	if res.Source != idpkg.SourceDNS || res.Document.Signature != "" {
 		return res.Document
 	}
 	// Keyed by the DNS-confirmed signing key too: a re-created identity is
 	// someone else, and in-process callers (tests) see many of them.
-	key := strings.ToLower(recipient) + "|" + idpkg.NormalizePublicKeyKey(res.Document.PublicKey)
-	if cached, ok := relayKEMCache.Load(key); ok {
-		other := res.Document
-		other.KEM, _ = cached.(*idpkg.KEMStatement)
-		doc, _ := idpkg.AdoptKEMStatement(res.Document, other, res.KEMHash)
-		return doc
+	key := strings.ToLower(recipient) + "|" + idpkg.NormalizePublicKeyKey(res.Document.PublicKey) + "|" + res.KEMHash
+	if cached, ok := relayDocCache.Load(key); ok {
+		return cached.(idpkg.IdentityDocument)
 	}
 	relayURL, err := resolveRecipientRelayURL(ctx, recipient, cfg)
 	if err != nil {
@@ -263,15 +262,13 @@ func recipientDocument(ctx context.Context, cfg config.Config, recipient string,
 	if err != nil {
 		return res.Document
 	}
-	var other idpkg.IdentityDocument
-	if json.Unmarshal(raw, &other) != nil {
-		return res.Document
+	doc, ok := idpkg.AdoptSignedDocument(res.Document, raw, res.KEMHash)
+	if !ok {
+		var other idpkg.IdentityDocument
+		if json.Unmarshal(raw, &other) == nil {
+			doc, _ = idpkg.AdoptKEMStatement(res.Document, other, res.KEMHash)
+		}
 	}
-	doc, ok := idpkg.AdoptKEMStatement(res.Document, other, res.KEMHash)
-	if ok {
-		relayKEMCache.Store(key, doc.KEM)
-	} else {
-		relayKEMCache.Store(key, (*idpkg.KEMStatement)(nil))
-	}
+	relayDocCache.Store(key, doc)
 	return doc
 }

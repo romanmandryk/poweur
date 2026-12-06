@@ -204,9 +204,14 @@ export class PoweurClient {
     return { ...result, archived, lost };
   }
 
-  /** Fetch and decrypt the inbox. */
-  inbox(): Promise<{ messages: InboxMessage[]; acks: Ack[] }> {
-    return this.messages.inbox(this.signer, this.decryptor);
+  /**
+   * Fetch and decrypt the inbox. Messages from contacts pinned as
+   * post-quantum capable without a valid ML-DSA signature come back with
+   * `pqRefused` and no plaintext (PCP-0013 §6).
+   */
+  async inbox(): Promise<{ messages: InboxMessage[]; acks: Ack[] }> {
+    const result = await this.messages.inbox(this.signer, this.decryptor);
+    return { ...result, messages: await (await this.contacts()).checkEnvelopes(result.messages) };
   }
 
   /**
@@ -290,7 +295,9 @@ export class PoweurClient {
     lost: number;
     kept: boolean;
   }> {
-    const { messages, acks, cursor, ackCursor } = await this.messages.inbox(this.signer, this.decryptor, { since: "" });
+    const picked = await this.messages.inbox(this.signer, this.decryptor, { since: "" });
+    const { acks, cursor, ackCursor } = picked;
+    const messages = await (await this.contacts()).checkEnvelopes(picked.messages);
     const acked = await this.ackDecrypted(messages.filter((m) => !this.#receipted.has(m.id)));
     for (const id of acked) this.#receipted.add(id);
     const { archived, lost } = await this.archiveInbound(messages);

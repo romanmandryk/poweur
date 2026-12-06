@@ -282,6 +282,7 @@ func runGroupSend(args []string, stdout, stderr io.Writer) int {
 			},
 		}
 		msg.Signature = signMessage(senderPriv, msg)
+		msg.PQSignature = pqSignMessage(msg)
 		batch.Envelopes = append(batch.Envelopes, msg)
 	}
 

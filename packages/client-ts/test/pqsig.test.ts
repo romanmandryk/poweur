@@ -10,7 +10,9 @@ import { fromBase64, toBase64url } from "../src/encoding.js";
 import { identityKeysFromSeed, signerFor } from "../src/crypto/keys.js";
 import { signDocumentWithKey, newDocument } from "../src/document.js";
 import {
+  adoptSignedDocument,
   checkContactPQSig,
+  checkEnvelopePQ,
   createPQStatement,
   derivePQSeed,
   formatPQPublicKey,
@@ -19,7 +21,9 @@ import {
   pqSign,
   pqStatementSigningString,
   pqVerify,
+  signEnvelopePQ,
   verifiedPQKey,
+  verifyEnvelopePQ,
 } from "../src/pqsig.js";
 import type { IdentityDocument } from "../src/types.js";
 import { loadVectors } from "./vectors.js";
@@ -29,6 +33,7 @@ interface PQVectorFile {
   pq_seed: string;
   pq_public_key: string;
   signing_bytes: string;
+  envelope: { canonical: string; pq_signature: string };
   invalid: { name: string; document: IdentityDocument }[];
 }
 
@@ -85,5 +90,45 @@ describe("pq signature pins (PCP-0013)", () => {
     expect(() => checkContactPQSig(first.contact, file.invalid[0]!.document)).toThrow("no longer carries");
     const { signature: _s, ...dnsOnly } = stripped;
     expect(checkContactPQSig(first.contact, dnsOnly as IdentityDocument).change).toBe("unchanged");
+  });
+});
+
+describe("hybrid envelope signatures (PCP-0013 §6)", () => {
+  const pinned = { identity: file.document.identity, pinned_pq_sig_key: "sha256:x" };
+
+  it("verifies Go's envelope signature", () => {
+    const key = verifiedPQKey(file.document)!;
+    expect(verifyEnvelopePQ(key, file.envelope.canonical, file.envelope.pq_signature)).toBe(true);
+    expect(verifyEnvelopePQ(key, file.envelope.canonical + "x", file.envelope.pq_signature)).toBe(false);
+    expect(verifyEnvelopePQ(key, file.envelope.canonical, "not base64!")).toBe(false);
+  });
+
+  it("refuses an envelope with only the Ed25519 signature from a pinned sender", () => {
+    expect(() => checkEnvelopePQ(pinned, file.document, file.envelope.canonical, undefined)).toThrow(/pq_signature/);
+    expect(() => checkEnvelopePQ(pinned, file.document, file.envelope.canonical, file.envelope.pq_signature)).not.toThrow();
+    expect(() => checkEnvelopePQ(pinned, file.document, file.envelope.canonical + "x", file.envelope.pq_signature)).toThrow();
+    const { pq_sig: _dropped, ...stripped } = file.document;
+    expect(() => checkEnvelopePQ(pinned, stripped, file.envelope.canonical, file.envelope.pq_signature)).toThrow(/post-quantum/);
+    const dnsOnly = { ...file.document, signature: "" };
+    expect(() => checkEnvelopePQ(pinned, dnsOnly, file.envelope.canonical, file.envelope.pq_signature)).toThrow();
+    expect(() => checkEnvelopePQ({ identity: "x" }, stripped, "anything", undefined)).not.toThrow();
+  });
+
+  it("signs exactly as Go does", async () => {
+    const seed = fromBase64(file.pq_seed);
+    const signer = { identity: file.document.identity, pqPublicKey: file.pq_public_key, pqSign: async (d: Uint8Array, c: string) => pqSign(seed, d, c) };
+    const sig = await signEnvelopePQ(signer as never, file.envelope.canonical);
+    expect(sig).toBe(file.envelope.pq_signature);
+    expect(await signEnvelopePQ({ identity: "x" } as never, "s")).toBeUndefined();
+  });
+});
+
+describe("signed copy for a DNS-only answer", () => {
+  it("adopts the relay's signed document only under the DNS-confirmed key", () => {
+    const dnsDoc = { version: 1, identity: file.document.identity, public_key: file.document.public_key, relay: "relay.test" } as IdentityDocument;
+    expect(adoptSignedDocument(dnsDoc, file.document)).toBe(file.document);
+    expect(adoptSignedDocument({ ...dnsDoc, public_key: "ed25519:" + "A".repeat(43) }, file.document)).toBeNull();
+    expect(adoptSignedDocument(dnsDoc, { ...file.document, relay: "evil.example" })).toBeNull();
+    expect(adoptSignedDocument(file.document, file.document)).toBeNull();
   });
 });
