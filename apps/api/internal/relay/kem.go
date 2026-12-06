@@ -144,8 +144,31 @@ func checkSealShape(alg, ephemeralPublicKey string) string {
 
 const pqRequiredDetail = "the recipient accepts only post-quantum sealed messages (xwing-chacha20-poly1305); update your app"
 
-// admitsSeal applies the recipient's require_pq policy (PCP-0012 §4).
+// admitsSeal applies the recipient's require_pq policy (PCP-0012 §4) and,
+// once SEAL_V1_UNTIL has passed, refuses seal v1 to a recipient that
+// publishes a post-quantum key (EPIC-032 T9).
 func (s *Server) admitsSeal(ctx context.Context, recipient, alg string) bool {
 	policy, _ := s.recipientPolicy(ctx, recipient)
-	return policy.AdmitsSeal(alg)
+	if !policy.AdmitsSeal(alg) {
+		return false
+	}
+	if alg == idpkg.SealAlgorithmV2 || s.cfg.SealV1Until.IsZero() || time.Now().Before(s.cfg.SealV1Until) {
+		return true
+	}
+	return !s.publishesKEM(recipient)
+}
+
+// publishesKEM reports whether a local identity's stored document carries a
+// valid X-Wing key statement.
+func (s *Server) publishesKEM(identity string) bool {
+	raw, ok := s.identities.DocumentJSON(strings.ToLower(identity))
+	if !ok {
+		return false
+	}
+	doc, err := idpkg.ParseDocument(raw, false)
+	if err != nil {
+		return false
+	}
+	_, ok, err = doc.VerifiedKEMKey()
+	return ok && err == nil
 }

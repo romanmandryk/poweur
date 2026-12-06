@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/poweur/api/internal/crypto"
+	idpkg "github.com/poweur/identity"
 )
 
 // EPIC-032 E32-T13: an inbox policy with require_pq admits only seal v2.
@@ -67,4 +68,31 @@ func TestRequirePQRefusesClassicalSeals(t *testing.T) {
 	if out["error"] != "pq_required" {
 		t.Fatalf("anon v1 under require_pq: %v", out)
 	}
+}
+
+// EPIC-032 T9: after SEAL_V1_UNTIL the relay refuses seal v1 to recipients
+// that publish a post-quantum key, and still delivers it to those without.
+func TestSealV1CutoffRefusesClassicalToPQRecipients(t *testing.T) {
+	server, ts := newTestRelay(t)
+	alice := registerTestIdentity(t, server, ts, "alice.poweur.net")
+	bob := registerTestIdentity(t, server, ts, "bob.poweur.net")
+	kemPub, _, _ := idpkg.GenerateXWingKeypair()
+	st, _ := idpkg.NewKEMStatement(alice.name, kemPub, time.Now().UTC().Add(-time.Minute), alice.priv)
+	if code, out := putKEM(t, ts.URL+"/identities/alice.poweur.net/kem", st); code != http.StatusOK {
+		t.Fatalf("publish kem: %d %v", code, out)
+	}
+	const v1, v2 = "x25519-chacha20-poly1305", "xwing-chacha20-poly1305"
+
+	// A cut-off in the future changes nothing yet.
+	server.cfg.SealV1Until = time.Now().Add(time.Hour)
+	mustStatus(t, postSealedMessage(t, ts, bob, alice.name, v1), http.StatusAccepted, "v1 before the cut-off")
+
+	server.cfg.SealV1Until = time.Now().Add(-time.Hour)
+	out := mustStatus(t, postSealedMessage(t, ts, bob, alice.name, v1), http.StatusUnprocessableEntity, "v1 after the cut-off")
+	if out["error"] != "pq_required" {
+		t.Fatalf("error: %v", out)
+	}
+	mustStatus(t, postSealedMessage(t, ts, bob, alice.name, v2), http.StatusAccepted, "v2 after the cut-off")
+	// Bob has no post-quantum key: v1 is the best a sender can do for him.
+	mustStatus(t, postSealedMessage(t, ts, alice, bob.name, v1), http.StatusAccepted, "v1 to a classical recipient")
 }

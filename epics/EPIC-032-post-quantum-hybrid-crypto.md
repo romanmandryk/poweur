@@ -23,7 +23,7 @@
 | E32-T6 Drive: hybrid node-key seals; re-wrap job; purge old wraps | done 2026-12-06 | node X-Wing keys; `drive rewrap` (CLI, TS CLI, SDK, web); daily relay GC with journal redaction; bucket scan in integration |
 | E32-T7 Group keys: hybrid epoch keys | done 2026-12-06 | version 2 keyrings with X-Wing epoch keys (Go, CLI, SDK); `group rotate`; v1 keyrings still open |
 | E32-T8 Email bridge: hybrid blob and upload seals | done 2026-12-04 | bridge 0.1.4 |
-| E32-T9 Retention review: what classical ciphertext we keep, and for how long | open | limits the harvest window |
+| E32-T9 Retention review: what classical ciphertext we keep, and for how long | done 2026-12-06 | inventory in `deploy/README.md`; `SEAL_V1_UNTIL` on relays; picking the date is open |
 | **Tier 2 — hybrid signatures (authenticity)** | | |
 | E32-T10 Spike: signature scheme and sizes (ML-DSA-65 vs SLH-DSA, where each goes) | open | decision record before T11 |
 | E32-T11 Identity document v2: hybrid-signed canonical form | open | v1 kept for old verifiers during transition |
@@ -304,10 +304,11 @@ key (`EnsureKEMPublished` on start, with `capabilities.json`); CLI and SDK open 
 
 ### E32-T9 — Retention review: what classical ciphertext we keep, and for how long
 
-- [ ] Inventory where v1 ciphertext lives: relay inboxes, outboxes, drive logs, the email bridge
+- [x] Inventory where v1 ciphertext lives: relay inboxes, outboxes, drive logs, the email bridge
       store, bucket backups, Grafana and log pipelines (check that no payloads are logged)
-- [ ] Set expiry for delivered messages and old backups. Document it in `deploy/README.md`
-- [ ] Once most clients advertise v2: plan a date to stop sending v1 (config flag on relays)
+- [x] Set expiry for delivered messages and old backups. Document it in `deploy/README.md`
+- [x] Once most clients advertise v2: plan a date to stop sending v1 (config flag on relays):
+      `SEAL_V1_UNTIL` exists; choosing the date waits for adoption and stays open
 
 **Acceptance:** a written inventory with an expiry for each place, and the flag exists.
 
